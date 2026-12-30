@@ -1,0 +1,33 @@
+namespace blood_vector
+
+test "vector case 1" {
+    let result = std.json.decode<Response>(process_json("{\"query\":[1,2],\"items\":[{\"id\":\"a\",\"vector\":[2,2]},{\"id\":\"b\",\"vector\":[5,6]}]}")?)?
+    assert result.ok == true
+    assert result.error == ""
+    assert result.nearest == "a"
+    assert result.squared_distance == 1
+}
+
+test "vector case 2" {
+    let result = std.json.decode<Response>(process_json("{\"query\":[1,2],\"items\":[{\"id\":\"a\",\"vector\":[1]}]}")?)?
+    assert result.ok == false
+    assert result.error == "dimension mismatch"
+    assert result.nearest == ""
+    assert result.squared_distance == 0
+}
+
+test "vector case 3" {
+    let result = std.json.decode<Response>(process_json("{\"query\":[1],\"items\":[{\"id\":\"a\",\"vector\":[0]},{\"id\":\"b\",\"vector\":[2]}]}")?)?
+    assert result.ok == true
+    assert result.error == ""
+    assert result.nearest == "a"
+    assert result.squared_distance == 1
+}
+
+test "vector case 4" {
+    let result = std.json.decode<Response>(process_json("{\"query\":[1000001],\"items\":[{\"id\":\"a\",\"vector\":[0]}]}")?)?
+    assert result.ok == false
+    assert result.error == "coordinate limit"
+    assert result.nearest == ""
+    assert result.squared_distance == 0
+}
