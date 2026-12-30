@@ -1,0 +1,25 @@
+namespace vector_desktop
+
+test "desktop executes BloodVector workflow" {
+    let s = State {}
+    let w = ui.Scene.open<Msg>(64, 720.0, 340.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let button = ui.key("root").child("actions").child("analyze")
+    w.input_with(mut s, .Activate { id: button }, draw, on)
+    assert s.result == "Nearest: a | Squared distance: 1"
+}
+
+test "desktop rejects malformed input" {
+    assert analyze("{") == "Invalid JSON"
+}
+
+test "clear resets desktop state" {
+    let s = State {}
+    let w = ui.Scene.open<Msg>(64, 720.0, 340.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("actions").child("clear") }, draw, on)
+    assert s.input == ""
+    assert s.result == "Ready"
+}
