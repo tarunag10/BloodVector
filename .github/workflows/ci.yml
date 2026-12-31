@@ -19,6 +19,7 @@ jobs:
       - run: blood --version && clang --version
       - run: blood pkg lock && blood pkg fetch
       - run: blood check
+      - run: blood lint
       - run: blood test
       - run: blood build blood_vector.main -o app
       - run: ./app bench 2000 32
