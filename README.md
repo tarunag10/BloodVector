@@ -302,4 +302,5 @@ unknown id, double delete and unknown route.
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE) (the repo had no LICENSE file in its history; one was added
+for this rebuild).
