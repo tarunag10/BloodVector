@@ -271,6 +271,7 @@ priv fn dispatch(state: std.sync.Shared<std.sync.Mutex<Index>>, data_path: str, 
                 }
                 s.to_bytes()
             })
+            ensure_parent(data_path.clone())
             try {
                 std.sys.Fs.write_atomic(data_path, snap)?
             } catch {
@@ -360,6 +361,7 @@ priv fn dispatch(state: std.sync.Shared<std.sync.Mutex<Index>>, data_path: str, 
                 let ok: bool = s.delete(id64.to_u32())
                 if !ok { return 0i64 }
                 let snap: Vec<u8> = s.to_bytes()
+                ensure_parent(data_path.clone())
                 let wrote: i64 = try {
                     std.sys.Fs.write_atomic(data_path, snap)?
                     2i64
