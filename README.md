@@ -339,3 +339,8 @@ Part of the [BloodWorks](https://github.com/tarunag10/BloodWorks) Blood fleet â€
 - [BloodVector](https://github.com/tarunag10/BloodVector)
 
 </details>
+
+## License
+
+MIT, see [LICENSE](LICENSE) (the repo had no LICENSE file in its history; one was added
+for this rebuild).
