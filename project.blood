@@ -1,0 +1,140 @@
+namespace blood_vector
+
+/// 2D linear projection fitted with two power iterations (PCA): the first axis is the dominant
+/// direction of the sampled, mean-centred vectors, the second is the dominant direction
+/// orthogonal to the first. Deterministic for a given sample and seed.
+pub struct Projection {
+    pub mean: Vec<f32>,
+    pub ax: Vec<f32>,
+    pub ay: Vec<f32>,
+}
+
+pub fn Index.sample_ids(s: Index, n: u64) -> Vec<u32> {
+    let live: u64 = s.live_count()
+    if live == 0 || n == 0 { return Vec.new<u32>() }
+    let want: u64 = if n > live { live } else { n }
+    let step: u64 = live / want
+    let stride: u64 = if step < 1 { 1 } else { step }
+    let out: Vec<u32> = Vec.with_capacity<u32>(want)
+    let seen: u64 = 0
+    for i in 0..s.count {
+        if out.len() >= want { break }
+        if s.deleted[i] != 0 { continue }
+        if seen % stride == 0 { out.push(i.to_u32()) }
+        seen += 1
+    }
+    out
+}
+
+priv fn dot_vecs(a: [f32], b: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    for j in 0..a.len() {
+        sum += a[j] * b[j]
+    }
+    sum
+}
+
+/// One power-iteration axis over the centred sample `x` (n rows of `dims`). When `against` is
+/// non-empty the result is kept orthogonal to it (deflation), giving the second principal axis.
+priv fn power_axis(x: [f32], n: u64, dims: u64, seed: u64, against: [f32]) -> Vec<f32> {
+    let has_against: bool = against.len() == dims
+    let w: Vec<f32> = Vec.with_capacity<f32>(dims)
+    let h0: u64 = xorshift(mut (seed | 1u64))
+    let h1: u64 = xorshift(mut h0)
+    for j in 0..dims {
+        let h: u64 = xorshift(mut (h1.wrapping_add(j)))
+        let u: f32 = ((h >> 40) & 16777215u64).to_f32() / 8388608.0 - 1.0
+        w.push(u)
+    }
+    if has_against {
+        let d: f32 = dot_vecs(std.Vec.view_of(w), against)
+        for j in 0..dims { w[j] = w[j] - d * against[j] }
+    }
+    let nw: f32 = std.f32.sqrt(dot_vecs(std.Vec.view_of(w), std.Vec.view_of(w)))
+    if nw > 0.0 {
+        for j in 0..dims { w[j] = w[j] / nw }
+    }
+    for _ in 0..16u64 {
+        let out: Vec<f32> = Vec.with_capacity<f32>(dims)
+        for _j in 0..dims { out.push(0.0) }
+        for i in 0..n {
+            let base: u64 = i * dims
+            let proj: f32 = 0.0
+            for j in 0..dims {
+                proj += x[base + j] * w[j]
+            }
+            for j in 0..dims {
+                out[j] = out[j] + proj * x[base + j]
+            }
+        }
+        if has_against {
+            let d: f32 = dot_vecs(std.Vec.view_of(out), against)
+            for j in 0..dims { out[j] = out[j] - d * against[j] }
+        }
+        let no: f32 = std.f32.sqrt(dot_vecs(std.Vec.view_of(out), std.Vec.view_of(out)))
+        if no <= 0.000001 {
+            break
+        }
+        for j in 0..dims { w[j] = out[j] / no }
+    }
+    let fin: Vec<f32> = Vec.with_capacity<f32>(dims)
+    for j in 0..dims { fin.push(w[j]) }
+    fin
+}
+
+/// Fits a 2D projection over the given sample ids.
+pub fn Index.fit_projection(s: Index, ids: Vec<u32>, seed: u64) -> Projection {
+    let dims: u64 = s.dims
+    let mean: Vec<f32> = Vec.with_capacity<f32>(dims)
+    for _ in 0..dims { mean.push(0.0) }
+    if ids.len() == 0 {
+        let ax: Vec<f32> = Vec.with_capacity<f32>(dims)
+        let ay: Vec<f32> = Vec.with_capacity<f32>(dims)
+        for _ in 0..dims { ax.push(0.0) }
+        for _ in 0..dims { ay.push(0.0) }
+        return Projection { mean: mean, ax: ax, ay: ay }
+    }
+    for id in ids {
+        let base: u64 = id.to_u64() * dims
+        for j in 0..dims {
+            mean[j] = mean[j] + s.vectors[base + j]
+        }
+    }
+    let inv_n: f32 = 1.0 / ids.len().to_f32()
+    for j in 0..dims { mean[j] = mean[j] * inv_n }
+    let mview: [f32] = std.Vec.view_of(mean)
+    let x: Vec<f32> = Vec.with_capacity<f32>(ids.len() * dims)
+    for id in ids {
+        let base: u64 = id.to_u64() * dims
+        for j in 0..dims {
+            x.push(s.vectors[base + j] - mview[j])
+        }
+    }
+    let xv: [f32] = std.Vec.view_of(x)
+    let n: u64 = ids.len()
+    let empty: Vec<f32> = Vec.new<f32>()
+    let ax: Vec<f32> = power_axis(xv, n, dims, seed, std.Vec.view_of(empty))
+    let axv: [f32] = std.Vec.view_of(ax)
+    let ay: Vec<f32> = power_axis(xv, n, dims, seed ^ 0x9e3779b97f4a7c15u64, axv)
+    Projection { mean: mean, ax: ax, ay: ay }
+}
+
+/// Projects stored vector `id` onto the fitted 2D axes (mean-centred).
+pub fn Projection.apply(p: Projection, s: Index, id: u32) -> (f32, f32) {
+    let base: u64 = id.to_u64() * s.dims
+    let px: f32 = 0.0
+    let py: f32 = 0.0
+    for j in 0..s.dims {
+        let v: f32 = s.vectors[base + j] - p.mean[j]
+        px += v * p.ax[j]
+        py += v * p.ay[j]
+    }
+    (px, py)
+}
+
+/// Samples up to `n` live ids and fits a projection over them.
+pub fn Index.projected_sample(s: Index, n: u64, seed: u64) -> (Projection, Vec<u32>) {
+    let ids: Vec<u32> = s.sample_ids(n)
+    let p: Projection = s.fit_projection(ids, seed)
+    (p, ids)
+}

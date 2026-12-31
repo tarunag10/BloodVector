@@ -1,0 +1,531 @@
+namespace blood_vector
+
+/// Graph degree on layers >= 1.
+pub const M: u64 = 16
+/// Graph degree on layer 0.
+pub const M0: u64 = 32
+/// Candidate list size used while inserting.
+pub const EF_CONSTRUCTION: u64 = 200
+/// Upper bound on a node's level (the graph never gets anywhere near this for 1e6 nodes).
+pub const MAX_LEVELS: u64 = 24
+pub const METRIC_COSINE: u8 = 0
+pub const METRIC_L2: u8 = 1
+
+pub struct Hit {
+    pub id: u32,
+    pub dist: f32,
+}
+
+pub struct Neighbor {
+    pub id: u32,
+    pub dist: f32,
+}
+
+/// Result-pair comparator: distance first, id breaks ties so every search is deterministic.
+pub fn pair_less(da: f32, ia: u32, db: f32, ib: u32) -> bool {
+    if da < db { return true }
+    if da > db { return false }
+    ia < ib
+}
+
+pub struct MinHeap {
+    pub d: Vec<f32>,
+    pub ids: Vec<u32>,
+}
+
+pub fn MinHeap.new() -> MinHeap {
+    MinHeap { d: Vec.new<f32>(), ids: Vec.new<u32>() }
+}
+
+pub fn MinHeap.len(h: MinHeap) -> u64 {
+    h.d.len()
+}
+
+pub fn MinHeap.push(mut h: MinHeap, dist: f32, id: u32) {
+    h.d.push(dist)
+    h.ids.push(id)
+    let i: u64 = h.d.len() - 1
+    loop {
+        if i == 0 { break }
+        let p: u64 = (i - 1) / 2
+        if pair_less(h.d[i], h.ids[i], h.d[p], h.ids[p]) {
+            let td: f32 = h.d[i]
+            let ti: u32 = h.ids[i]
+            h.d[i] = h.d[p]
+            h.ids[i] = h.ids[p]
+            h.d[p] = td
+            h.ids[p] = ti
+            i = p
+        } else {
+            break
+        }
+    }
+}
+
+pub fn MinHeap.pop(mut h: MinHeap) -> Option<(f32, u32)> {
+    let n: u64 = h.d.len()
+    if n == 0 { return .None }
+    let rd: f32 = h.d[0]
+    let ri: u32 = h.ids[0]
+    let last_d: f32 = h.d[n - 1]
+    let last_i: u32 = h.ids[n - 1]
+    let _ = h.d.try_remove(n - 1)
+    let _ = h.ids.try_remove(n - 1)
+    if n > 1 {
+        h.d[0] = last_d
+        h.ids[0] = last_i
+        let m: u64 = n - 1
+        let i: u64 = 0
+        loop {
+            let l: u64 = 2 * i + 1
+            if l >= m { break }
+            let r: u64 = l + 1
+            let c: u64 = l
+            if r < m && pair_less(h.d[r], h.ids[r], h.d[l], h.ids[l]) { c = r }
+            if pair_less(h.d[c], h.ids[c], h.d[i], h.ids[i]) {
+                let td: f32 = h.d[i]
+                let ti: u32 = h.ids[i]
+                h.d[i] = h.d[c]
+                h.ids[i] = h.ids[c]
+                h.d[c] = td
+                h.ids[c] = ti
+                i = c
+            } else {
+                break
+            }
+        }
+    }
+    .Some((rd, ri))
+}
+
+/// Max-heap used as the ef-bounded result set (root = worst of the kept candidates).
+pub struct MaxHeap {
+    pub d: Vec<f32>,
+    pub ids: Vec<u32>,
+}
+
+pub fn MaxHeap.new() -> MaxHeap {
+    MaxHeap { d: Vec.new<f32>(), ids: Vec.new<u32>() }
+}
+
+pub fn MaxHeap.len(h: MaxHeap) -> u64 {
+    h.d.len()
+}
+
+pub fn MaxHeap.worst(h: MaxHeap) -> f32 {
+    if h.d.len() == 0 { return 3.4028235e38 }
+    h.d[0]
+}
+
+pub fn MaxHeap.push(mut h: MaxHeap, dist: f32, id: u32) {
+    h.d.push(dist)
+    h.ids.push(id)
+    let i: u64 = h.d.len() - 1
+    loop {
+        if i == 0 { break }
+        let p: u64 = (i - 1) / 2
+        if pair_less(h.d[p], h.ids[p], h.d[i], h.ids[i]) {
+            let td: f32 = h.d[i]
+            let ti: u32 = h.ids[i]
+            h.d[i] = h.d[p]
+            h.ids[i] = h.ids[p]
+            h.d[p] = td
+            h.ids[p] = ti
+            i = p
+        } else {
+            break
+        }
+    }
+}
+
+pub fn MaxHeap.pop(mut h: MaxHeap) -> Option<(f32, u32)> {
+    let n: u64 = h.d.len()
+    if n == 0 { return .None }
+    let rd: f32 = h.d[0]
+    let ri: u32 = h.ids[0]
+    let last_d: f32 = h.d[n - 1]
+    let last_i: u32 = h.ids[n - 1]
+    let _ = h.d.try_remove(n - 1)
+    let _ = h.ids.try_remove(n - 1)
+    if n > 1 {
+        h.d[0] = last_d
+        h.ids[0] = last_i
+        let m: u64 = n - 1
+        let i: u64 = 0
+        loop {
+            let l: u64 = 2 * i + 1
+            if l >= m { break }
+            let r: u64 = l + 1
+            let c: u64 = l
+            if r < m && pair_less(h.d[l], h.ids[l], h.d[r], h.ids[r]) { c = r }
+            if pair_less(h.d[i], h.ids[i], h.d[c], h.ids[c]) {
+                let td: f32 = h.d[i]
+                let ti: u32 = h.ids[i]
+                h.d[i] = h.d[c]
+                h.ids[i] = h.ids[c]
+                h.d[c] = td
+                h.ids[c] = ti
+                i = c
+            } else {
+                break
+            }
+        }
+    }
+    .Some((rd, ri))
+}
+
+/// The vector index. Vectors live flat in `vectors` (count * dims) alongside a parallel
+/// structure-of-arrays metadata block, per-vector int8 quantization and a layered HNSW graph.
+pub struct Index {
+    pub dims: u64,
+    pub count: u64,
+    pub entry: u32,
+    pub max_level: u64,
+    pub metric: u8,
+    pub default_ef: u64,
+    pub vectors: Vec<f32>,
+    pub inv_norms: Vec<f32>,
+    pub labels: Vec<str>,
+    pub groups: Vec<i64>,
+    pub scores: Vec<f32>,
+    pub deleted: Vec<u8>,
+    pub q_scale: Vec<f32>,
+    pub quant: Vec<i8>,
+    pub levels: Vec<u8>,
+    pub links0: Vec<u32>,
+    pub deg0: Vec<u8>,
+    pub up_base: Vec<u64>,
+    pub up_links: Vec<u32>,
+    pub up_deg: Vec<u8>,
+    pub visited: Vec<u32>,
+    pub stamp: u32,
+}
+
+pub fn Index.new(dims: u64) -> Index {
+    Index {
+        dims: dims,
+        count: 0,
+        entry: 0,
+        max_level: 0,
+        metric: METRIC_COSINE,
+        default_ef: 64,
+        vectors: Vec.new<f32>(),
+        inv_norms: Vec.new<f32>(),
+        labels: Vec.new<str>(),
+        groups: Vec.new<i64>(),
+        scores: Vec.new<f32>(),
+        deleted: Vec.new<u8>(),
+        q_scale: Vec.new<f32>(),
+        quant: Vec.new<i8>(),
+        levels: Vec.new<u8>(),
+        links0: Vec.new<u32>(),
+        deg0: Vec.new<u8>(),
+        up_base: Vec.new<u64>(),
+        up_links: Vec.new<u32>(),
+        up_deg: Vec.new<u8>(),
+        visited: Vec.new<u32>(),
+        stamp: 0,
+    }
+}
+
+pub fn Index.len(s: Index) -> u64 {
+    s.count
+}
+
+pub fn Index.live_count(s: Index) -> u64 {
+    let live: u64 = 0
+    for i in 0..s.count {
+        if s.deleted[i] == 0 { live += 1 }
+    }
+    live
+}
+
+pub fn Index.is_deleted(s: Index, id: u32) -> bool {
+    let i: u64 = id.to_u64()
+    if i >= s.count { return true }
+    s.deleted[i] != 0
+}
+
+pub fn Index.label(s: Index, id: u32) -> Option<str> {
+    let i: u64 = id.to_u64()
+    if i >= s.count { return .None }
+    .Some(s.labels[i].clone())
+}
+
+pub fn Index.group(s: Index, id: u32) -> Option<i64> {
+    let i: u64 = id.to_u64()
+    if i >= s.count { return .None }
+    .Some(s.groups[i])
+}
+
+pub fn Index.score(s: Index, id: u32) -> Option<f32> {
+    let i: u64 = id.to_u64()
+    if i >= s.count { return .None }
+    .Some(s.scores[i])
+}
+
+pub fn Index.vector(s: Index, id: u32) -> Option<Vec<f32>> {
+    let i: u64 = id.to_u64()
+    if i >= s.count { return .None }
+    let out: Vec<f32> = Vec.with_capacity<f32>(s.dims)
+    let base: u64 = i * s.dims
+    for j in 0..s.dims {
+        out.push(s.vectors[base + j])
+    }
+    .Some(out)
+}
+
+/// Approximate resident bytes: vectors, quantized codes, adjacency and metadata payload.
+pub fn Index.memory_bytes(s: Index) -> u64 {
+    let labels_bytes: u64 = 0
+    for l in s.labels {
+        labels_bytes += l.len() + 24
+    }
+    s.vectors.len() * 4
+        + s.inv_norms.len() * 4
+        + s.quant.len()
+        + s.q_scale.len() * 4
+        + s.links0.len() * 4
+        + s.deg0.len()
+        + s.up_base.len() * 8
+        + s.up_links.len() * 4
+        + s.up_deg.len()
+        + s.levels.len()
+        + s.deleted.len()
+        + s.visited.len() * 4
+        + s.groups.len() * 8
+        + s.scores.len() * 4
+        + labels_bytes
+}
+
+pub fn Index.deleted_count(s: Index) -> u64 {
+    s.count - s.live_count()
+}
+
+/// Squared L2 distance between two equal-length slices.
+pub fn l2_sq(a: [f32], b: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    let n: u64 = a.len()
+    for j in 0..n {
+        let d: f32 = a[j] - b[j]
+        sum += d * d
+    }
+    sum
+}
+
+/// Cosine similarity given precomputed inverse norms (1 / ||x||).
+pub fn cosine_sim(a: [f32], b: [f32], inv_a: f32, inv_b: f32) -> f32 {
+    let dot: f32 = 0.0
+    let n: u64 = a.len()
+    for j in 0..n {
+        dot += a[j] * b[j]
+    }
+    dot * inv_a * inv_b
+}
+
+/// Cosine distance = 1 - cosine similarity (0 = identical direction).
+pub fn cosine_dist(a: [f32], b: [f32], inv_a: f32, inv_b: f32) -> f32 {
+    let d: f32 = 1.0 - cosine_sim(a, b, inv_a, inv_b)
+    if d < 0.0 { 0.0 } else { d }
+}
+
+pub fn inv_norm(v: [f32]) -> f32 {
+    let n2: f32 = 0.0
+    for j in 0..v.len() {
+        n2 += v[j] * v[j]
+    }
+    if n2 > 0.0 { 1.0 / std.f32.sqrt(n2) } else { 0.0 }
+}
+
+/// Exact distance from a query slice (starting at `q_off`) with inverse norm `q_inv` to node.
+pub fn dist_query_off(s: Index, q: [f32], q_off: u64, q_inv: f32, metric: u8, node: u32, use_quant: bool) -> f32 {
+    let ni: u64 = node.to_u64()
+    let base: u64 = ni * s.dims
+    if use_quant {
+        let sc: f32 = s.q_scale[ni]
+        if metric == METRIC_L2 {
+            let sum: f32 = 0.0
+            for j in 0..s.dims {
+                let x: f32 = s.quant[base + j].to_f32() * sc
+                let d: f32 = q[q_off + j] - x
+                sum += d * d
+            }
+            return sum
+        }
+        let dot: f32 = 0.0
+        for j in 0..s.dims {
+            dot += q[q_off + j] * (s.quant[base + j].to_f32() * sc)
+        }
+        let d: f32 = 1.0 - dot * q_inv * s.inv_norms[ni]
+        return if d < 0.0 { 0.0 } else { d }
+    }
+    if metric == METRIC_L2 {
+        let sum: f32 = 0.0
+        for j in 0..s.dims {
+            let d: f32 = q[q_off + j] - s.vectors[base + j]
+            sum += d * d
+        }
+        return sum
+    }
+    let dot: f32 = 0.0
+    for j in 0..s.dims {
+        dot += q[q_off + j] * s.vectors[base + j]
+    }
+    let d: f32 = 1.0 - dot * q_inv * s.inv_norms[ni]
+    if d < 0.0 { 0.0 } else { d }
+}
+
+/// Exact distance from a query (with its inverse norm) to stored node `node`.
+pub fn dist_query_node(s: Index, q: [f32], q_inv: f32, metric: u8, node: u32, use_quant: bool) -> f32 {
+    dist_query_off(s, q, 0, q_inv, metric, node, use_quant)
+}
+
+/// Exact distance between two stored nodes.
+pub fn dist_nodes(s: Index, metric: u8, a: u32, b: u32) -> f32 {
+    let ai: u64 = a.to_u64()
+    let bi: u64 = b.to_u64()
+    let ao: u64 = ai * s.dims
+    let bo: u64 = bi * s.dims
+    if metric == METRIC_L2 {
+        let sum: f32 = 0.0
+        for j in 0..s.dims {
+            let d: f32 = s.vectors[ao + j] - s.vectors[bo + j]
+            sum += d * d
+        }
+        return sum
+    }
+    let dot: f32 = 0.0
+    for j in 0..s.dims {
+        dot += s.vectors[ao + j] * s.vectors[bo + j]
+    }
+    let d: f32 = 1.0 - dot * s.inv_norms[ai] * s.inv_norms[bi]
+    if d < 0.0 { 0.0 } else { d }
+}
+
+/// Brute-force exact top-k over live (and group-matching) vectors. Query starts at `q_off`.
+pub fn Index.exact_search_at(s: Index, q: [f32], q_off: u64, k: u64, metric: u8, filter: Option<i64>) -> Vec<Hit> {
+    let n2: f32 = 0.0
+    for j in 0..s.dims {
+        n2 += q[q_off + j] * q[q_off + j]
+    }
+    let q_inv: f32 = if n2 > 0.0 { 1.0 / std.f32.sqrt(n2) } else { 0.0 }
+    let heap: MaxHeap = MaxHeap.new()
+    let has_filter: bool = filter.is_some()
+    let want_group: i64 = filter ?? 0
+    for i in 0..s.count {
+        if s.deleted[i] != 0 { continue }
+        if has_filter && s.groups[i] != want_group { continue }
+        let d: f32 = dist_query_off(s, q, q_off, q_inv, metric, i.to_u32(), false)
+        if heap.len() < k {
+            heap.push(d, i.to_u32())
+        } else if pair_less(d, i.to_u32(), heap.worst(), heap.ids[0]) {
+            let _ = heap.pop()
+            heap.push(d, i.to_u32())
+        }
+    }
+    let out: Vec<Hit> = Vec.with_capacity<Hit>(heap.len())
+    loop {
+        match heap.pop() {
+            .Some(x) => out.push(Hit { id: x.1, dist: x.0 }),
+            .None => break,
+        }
+    }
+    out.reverse()
+    out
+}
+
+pub fn Index.exact_search(s: Index, q: [f32], k: u64, metric: u8, filter: Option<i64>) -> Vec<Hit> {
+    s.exact_search_at(q, 0, k, metric, filter)
+}
+
+/// Quantizes `v` with a per-vector absmax scale. Returns (scale, codes in [-127, 127]).
+pub fn quantize(v: [f32]) -> (f32, Vec<i8>) {
+    let max_abs: f32 = 0.0
+    for j in 0..v.len() {
+        let x: f32 = v[j]
+        let ax: f32 = if x < 0.0 { -x } else { x }
+        if ax > max_abs { max_abs = ax }
+    }
+    let scale: f32 = if max_abs > 0.0 { max_abs / 127.0 } else { 1.0 }
+    let codes: Vec<i8> = Vec.with_capacity<i8>(v.len())
+    for j in 0..v.len() {
+        let x: f32 = v[j] / scale
+        let r: f32 = if x >= 0.0 { x + 0.5 } else { x - 0.5 }
+        let qi: i8 = r.to_i8()
+        codes.push(qi)
+    }
+    (scale, codes)
+}
+
+test "distance functions have known values" {
+    let a: Vec<f32> = [3.0, 4.0]
+    let b: Vec<f32> = [0.0, 0.0]
+    let av: [f32] = std.Vec.view_of(a)
+    let bv: [f32] = std.Vec.view_of(b)
+    assert l2_sq(av, av) == 0.0
+    let d: f32 = l2_sq(av, bv)
+    assert d == 25.0
+    let ia: f32 = inv_norm(av)
+    assert ia == 0.2
+    assert cosine_sim(av, av, ia, ia) > 0.999
+    assert cosine_dist(av, av, ia, ia) < 0.001
+    let c: Vec<f32> = [1.0, 0.0]
+    let cv: [f32] = std.Vec.view_of(c)
+    let ic: f32 = inv_norm(cv)
+    assert cosine_dist(av, cv, ia, ic) > 0.399
+    assert cosine_dist(av, cv, ia, ic) < 0.401
+}
+
+test "quantize round trips within scale" {
+    let v: Vec<f32> = [0.5, -1.0, 0.25, 0.0]
+    let vs: [f32] = std.Vec.view_of(v)
+    let (scale, codes) = quantize(vs)
+    assert scale > 0.0
+    assert codes.len() == 4
+    assert codes[1] == -127
+    assert codes[3] == 0
+    let rec: f32 = codes[0].to_f32() * scale
+    assert rec > 0.49
+    assert rec < 0.51
+}
+
+test "min and max heaps order deterministically" {
+    let h: MinHeap = MinHeap.new()
+    h.push(3.0, 1u32)
+    h.push(1.0, 2u32)
+    h.push(2.0, 3u32)
+    h.push(1.0, 0u32)
+    let first: u32 = 99
+    match h.pop() {
+        .Some(x) => first = x.1,
+        .None => (),
+    }
+    assert first == 0u32
+    let m: MaxHeap = MaxHeap.new()
+    m.push(1.0, 5u32)
+    m.push(4.0, 6u32)
+    m.push(4.0, 2u32)
+    assert m.worst() == 4.0
+    let top: u32 = 99
+    match m.pop() {
+        .Some(x) => top = x.1,
+        .None => (),
+    }
+    assert top == 6u32
+}
+
+test "option filter unwrap diag" {
+    let o: Option<i64> = .Some(2i64)
+    assert o.is_some() == true
+    let g: i64 = o ?? 0
+    assert g == 2i64
+    let o3: Option<i64> = .Some(5i64)
+    let b3: bool = o3.is_some()
+    assert b3 == true
+    let g3: i64 = o3 ?? 0
+    assert g3 == 5i64
+    let n: Option<i64> = .None
+    assert n.is_some() == false
+    let g2: i64 = n ?? 7
+    assert g2 == 7i64
+}

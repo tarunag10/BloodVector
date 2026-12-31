@@ -1,0 +1,147 @@
+namespace blood_vector
+
+/// Deterministic xorshift64* stream used for datasets and the RNG-level tests.
+pub struct Gen {
+    pub state: u64,
+}
+
+pub fn Gen.new(seed: u64) -> Gen {
+    Gen { state: seed | 1 }
+}
+
+pub fn Gen.next_u32(mut g: Gen) -> u32 {
+    g.state = xorshift(mut g.state)
+    (g.state >> 32).to_u32()
+}
+
+/// Uniform float in [-1, 1) with 24 bits of mantissa. 0.125 * value and center + noise are
+/// reproducible bit-for-bit by the Python benchmark baseline (f32 rounding only on the add).
+pub fn Gen.next_f32(mut g: Gen) -> f32 {
+    let u: u32 = g.next_u32() & 16777215
+    let x: f32 = u.to_f32() / 8388608.0 - 1.0
+    x
+}
+
+pub struct Dataset {
+    pub n: u64,
+    pub dims: u64,
+    pub clusters: u64,
+    pub nq: u64,
+    pub centers: Vec<f32>,
+    pub groups: Vec<i64>,
+    pub data: Vec<f32>,
+    pub queries: Vec<f32>,
+}
+
+/// Clustered synthetic dataset: `clusters` random centres in [-1, 1]^dims and points drawn as
+/// center + 0.125 * noise. Queries are held-out draws from the same clusters.
+pub fn gen_dataset(n: u64, dims: u64, clusters: u64, nq: u64, seed: u64) -> Dataset {
+    let g: Gen = Gen.new(seed)
+    let centers: Vec<f32> = Vec.with_capacity<f32>(clusters * dims)
+    for _ in 0..clusters * dims {
+        centers.push(g.next_f32())
+    }
+    let groups: Vec<i64> = Vec.with_capacity<i64>(n)
+    let data: Vec<f32> = Vec.with_capacity<f32>(n * dims)
+    for _ in 0..n {
+        let c: u64 = g.next_u32().to_u64() % clusters
+        groups.push(c.to_i64())
+        for j in 0..dims {
+            let noise: f32 = 0.125 * g.next_f32()
+            data.push(centers[c * dims + j] + noise)
+        }
+    }
+    let queries: Vec<f32> = Vec.with_capacity<f32>(nq * dims)
+    for _ in 0..nq {
+        let c: u64 = g.next_u32().to_u64() % clusters
+        for j in 0..dims {
+            let noise: f32 = 0.125 * g.next_f32()
+            queries.push(centers[c * dims + j] + noise)
+        }
+    }
+    Dataset { n: n, dims: dims, clusters: clusters, nq: nq, centers: centers, groups: groups, data: data, queries: queries }
+}
+
+/// Builds an HNSW index over the dataset, in order, with deterministic labels/groups.
+pub fn build_index(ds: Dataset, metric: u8) -> Index {
+    let s: Index = Index.new(ds.dims)
+    s.metric = metric
+    let all: [f32] = std.Vec.view_of(ds.data)
+    for i in 0..ds.n {
+        let lbl: str = "doc-${i}"
+        let _ = s.insert_at(all, i * ds.dims, lbl, ds.groups[i], 0.0)
+    }
+    s
+}
+
+/// Mean recall@k of ANN search against exact brute force over `ds.queries`.
+pub fn recall_at_k(mut s: Index, ds: Dataset, k: u64, ef: u64, metric: u8, use_quant: bool, filter: Option<i64>) -> f32 {
+    if ds.nq == 0 { return 0.0 }
+    let qs: [f32] = std.Vec.view_of(ds.queries)
+    let overlap: u64 = 0
+    for qi in 0..ds.nq {
+        let off: u64 = qi * ds.dims
+        let exact: Vec<Hit> = s.exact_search_at(qs, off, k, metric, filter)
+        let (hits, _v) = s.search_at(qs, off, k, ef, metric, use_quant, filter)
+        for h in hits {
+            for e in exact {
+                if h.id == e.id { overlap += 1 }
+            }
+        }
+    }
+    let denom: f32 = (ds.nq * k).to_f32()
+    if denom > 0.0 { overlap.to_f32() / denom } else { 0.0 }
+}
+
+test "small clustered index has sane graph invariants" {
+    let ds: Dataset = gen_dataset(400u64, 16u64, 8u64, 10u64, 42u64)
+    let s: Index = build_index(ds, METRIC_COSINE)
+    assert s.len() == 400u64
+    assert s.entry < 400u32
+    assert s.max_level < MAX_LEVELS
+    assert s.live_count() == 400u64
+    let edges: u64 = 0
+    for i in 0..s.len() {
+        let lvl: u64 = s.levels[i].to_u64()
+        for l in 0..=lvl {
+            let deg: u64 = s.degree(i.to_u32(), l)
+            let cap: u64 = if l == 0 { M0 } else { M }
+            assert deg <= cap
+            for a in 0..deg {
+                let nb: u32 = s.link_at(i.to_u32(), l, a)
+                assert nb.to_u64() < s.len()
+                assert nb != i.to_u32()
+                for b in a + 1..deg {
+                    assert s.link_at(i.to_u32(), l, b) != nb
+                }
+                edges += 1
+            }
+        }
+    }
+    assert edges > 400u64
+    let q: Vec<f32> = Vec.with_capacity<f32>(16u64)
+    for j in 0..16u64 { q.push(ds.queries[j]) }
+    let qv: [f32] = std.Vec.view_of(q)
+    let (hits, visited) = s.search(qv, 10u64, 64u64, METRIC_COSINE, false, .None)
+    assert hits.len() == 10u64
+    assert visited > 0u64
+    assert hits[0].dist <= hits[9].dist
+}
+
+test "delete and group filter exclude nodes" {
+    let ds: Dataset = gen_dataset(300u64, 16u64, 6u64, 4u64, 7u64)
+    let s: Index = build_index(ds, METRIC_COSINE)
+    assert s.delete(3u32) == true
+    assert s.delete(3u32) == false
+    let qv: Vec<f32> = Vec.with_capacity<f32>(16u64)
+    for j in 0..16u64 { qv.push(ds.queries[j]) }
+    let q: [f32] = std.Vec.view_of(qv)
+    let (hits, _v) = s.search(q, 10u64, 64u64, METRIC_COSINE, false, .None)
+    for h in hits { assert h.id != 3u32 }
+    let (fhits, _v2) = s.search(q, 10u64, 128u64, METRIC_COSINE, false, .Some(2i64))
+    assert fhits.len() == 10u64
+    for h in fhits { assert s.group(h.id) == .Some(2i64) }
+    let miss: Option<i64> = .Some(99i64)
+    let (mhits, _v3) = s.search(q, 10u64, 64u64, METRIC_COSINE, false, miss)
+    assert mhits.len() == 0u64
+}

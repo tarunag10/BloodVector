@@ -1,8 +1,15 @@
 Package {
     name: "blood_vector"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "blood_vector.main"
-    toolchain: "0.0.26"
-    caps: [.Stdio]
-    deps: [Dep { name: "bloodworks", source: .Git { url: "https://github.com/tarunag10/BloodWorks.git", rev: "1530f09bf38057655e7bdf5b6d4a698cc35c6191", path: "packages/core" }, caps: [] }]
+    toolchain: "0.0.28"
+    caps: [.Stdio, .Fs, .Env, .Clock, .Net, .Random, .Scheduler, .Process, .Tty]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
 }

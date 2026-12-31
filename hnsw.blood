@@ -1,0 +1,359 @@
+namespace blood_vector
+
+priv fn xorshift(mut x: u64) -> u64 {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    x
+}
+
+/// Deterministic level for node `id`: geometric with P(level >= 1) ~= 1 / ln(M).
+pub fn level_for(id: u64) -> u64 {
+    let seed: u64 = id.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+    let h: u64 = xorshift(mut seed)
+    let lvl: u64 = 0
+    loop {
+        if lvl + 1 >= MAX_LEVELS { break }
+        if (h & 65535) < 23552 {
+            lvl += 1
+            h = xorshift(mut h)
+        } else {
+            break
+        }
+    }
+    lvl
+}
+
+pub fn Index.degree(s: Index, node: u32, level: u64) -> u64 {
+    let n: u64 = node.to_u64()
+    if level == 0 { return s.deg0[n].to_u64() }
+    let slot: u64 = s.up_base[n] / M + (level - 1)
+    s.up_deg[slot].to_u64()
+}
+
+pub fn Index.link_at(s: Index, node: u32, level: u64, i: u64) -> u32 {
+    let n: u64 = node.to_u64()
+    if level == 0 { return s.links0[n * M0 + i] }
+    s.up_links[s.up_base[n] + (level - 1) * M + i]
+}
+
+priv fn set_degree(mut s: Index, node: u32, level: u64, v: u64) {
+    let n: u64 = node.to_u64()
+    if level == 0 {
+        s.deg0[n] = v.to_u8()
+    } else {
+        let slot: u64 = s.up_base[n] / M + (level - 1)
+        s.up_deg[slot] = v.to_u8()
+    }
+}
+
+priv fn set_link(mut s: Index, node: u32, level: u64, i: u64, v: u32) {
+    let n: u64 = node.to_u64()
+    if level == 0 {
+        s.links0[n * M0 + i] = v
+    } else {
+        s.up_links[s.up_base[n] + (level - 1) * M + i] = v
+    }
+}
+
+/// Bidirectional link insertion with max degree. When the list is full the candidate set is
+/// re-selected with the diversity heuristic (not plain farthest-drop), which keeps long-range
+/// bridges between clusters alive so layer 0 stays connected.
+priv fn add_link(mut s: Index, a: u32, b: u32, level: u64, cap: u64) {
+    let d: u64 = s.degree(a, level)
+    for i in 0..d {
+        if s.link_at(a, level, i) == b { return }
+    }
+    if d < cap {
+        set_link(mut s, a, level, d, b)
+        set_degree(mut s, a, level, d + 1)
+        return
+    }
+    let cands: Vec<Neighbor> = Vec.with_capacity<Neighbor>(cap + 1)
+    for i in 0..d {
+        let nb: u32 = s.link_at(a, level, i)
+        cands.push(Neighbor { id: nb, dist: dist_nodes(s, s.metric, a, nb) })
+    }
+    cands.push(Neighbor { id: b, dist: dist_nodes(s, s.metric, a, b) })
+    let j: u64 = cands.len() - 1
+    loop {
+        if j == 0 { break }
+        let x: Neighbor = cands[j]
+        let y: Neighbor = cands[j - 1]
+        if pair_less(x.dist, x.id, y.dist, y.id) {
+            cands[j] = y
+            cands[j - 1] = x
+            j -= 1
+        } else {
+            break
+        }
+    }
+    let keep: Vec<u32> = select_neighbors(s, cands, cap)
+    for i in 0..keep.len() {
+        set_link(mut s, a, level, i, keep[i])
+    }
+    set_degree(mut s, a, level, keep.len())
+}
+
+/// Greedy descent on one layer (ef = 1). Traverses tombstones so the graph stays connected.
+priv fn greedy_layer(mut s: Index, q: [f32], q_off: u64, q_inv: f32, metric: u8, use_quant: bool, ep: u32, ep_dist: f32, level: u64) -> (u32, f32) {
+    let cur: u32 = ep
+    let cd: f32 = ep_dist
+    loop {
+        let improved: bool = false
+        let deg: u64 = s.degree(cur, level)
+        for i in 0..deg {
+            let nb: u32 = s.link_at(cur, level, i)
+            let d: f32 = dist_query_off(s, q, q_off, q_inv, metric, nb, use_quant)
+            if pair_less(d, nb, cd, cur) {
+                cd = d
+                cur = nb
+                improved = true
+            }
+        }
+        if !improved { break }
+    }
+    (cur, cd)
+}
+
+/// Best-first bounded search on one layer. Returns candidates sorted ascending by distance and
+/// the number of distance evaluations. The result heap only keeps live nodes (and, with a
+/// filter, nodes of the requested group); every visited node is still expanded as a routing hop.
+priv fn search_layer(mut s: Index, q: [f32], q_off: u64, q_inv: f32, metric: u8, use_quant: bool, ep: u32, ep_dist: f32, ef: u64, level: u64, has_filter: bool, group: i64) -> (Vec<Neighbor>, u64) {
+    let stamp: u32 = s.stamp + 1
+    if stamp == 0 {
+        for i in 0..s.count {
+            s.visited[i] = 0
+        }
+        stamp = 1
+    }
+    s.stamp = stamp
+    let epi: u64 = ep.to_u64()
+    s.visited[epi] = stamp
+    let cand: MinHeap = MinHeap.new()
+    let res: MaxHeap = MaxHeap.new()
+    cand.push(ep_dist, ep)
+    if s.deleted[epi] == 0 && (!has_filter || s.groups[epi] == group) {
+        res.push(ep_dist, ep)
+    }
+    let evals: u64 = 0
+    loop {
+        if cand.len() == 0 { break }
+        let cur = match cand.pop() {
+            .Some(x) => x,
+            .None => break,
+        }
+        let cd: f32 = cur.0
+        let cid: u32 = cur.1
+        if res.len() >= ef && cd > res.worst() { break }
+        let deg: u64 = s.degree(cid, level)
+        for i in 0..deg {
+            let nb: u32 = s.link_at(cid, level, i)
+            let nbi: u64 = nb.to_u64()
+            if s.visited[nbi] == stamp { continue }
+            s.visited[nbi] = stamp
+            evals += 1
+            let d2: f32 = dist_query_off(s, q, q_off, q_inv, metric, nb, use_quant)
+            if res.len() < ef || pair_less(d2, nb, res.worst(), res.ids[0]) {
+                cand.push(d2, nb)
+                let ok: bool = s.deleted[nbi] == 0 && (!has_filter || s.groups[nbi] == group)
+                if ok {
+                    if res.len() < ef {
+                        res.push(d2, nb)
+                    } else if pair_less(d2, nb, res.worst(), res.ids[0]) {
+                        let _ = res.pop()
+                        res.push(d2, nb)
+                    }
+                }
+            }
+        }
+    }
+    let out: Vec<Neighbor> = Vec.with_capacity<Neighbor>(res.len())
+    loop {
+        match res.pop() {
+            .Some(x) => out.push(Neighbor { id: x.1, dist: x.0 }),
+            .None => break,
+        }
+    }
+    out.reverse()
+    (out, evals)
+}
+
+/// HNSW selection heuristic: keep a candidate only when it is closer to the query than to any
+/// already-selected neighbour (diversity), then fill remaining slots with the closest leftovers.
+priv fn select_neighbors(s: Index, candidates: Vec<Neighbor>, max_deg: u64) -> Vec<u32> {
+    let selected: Vec<u32> = Vec.with_capacity<u32>(max_deg)
+    let ci: u64 = 0
+    loop {
+        if ci >= candidates.len() || selected.len() >= max_deg { break }
+        let c: Neighbor = candidates[ci]
+        let good: bool = true
+        for si in 0..selected.len() {
+            let sd: f32 = dist_nodes(s, s.metric, c.id, selected[si])
+            if sd < c.dist {
+                good = false
+                break
+            }
+        }
+        if good { selected.push(c.id) }
+        ci += 1
+    }
+    if selected.len() < max_deg {
+        for ci2 in 0..candidates.len() {
+            if selected.len() >= max_deg { break }
+            let cid: u32 = candidates[ci2].id
+            let present: bool = false
+            for si in 0..selected.len() {
+                if selected[si] == cid { present = true }
+            }
+            if !present { selected.push(cid) }
+        }
+    }
+    selected
+}
+
+/// Inserts the vector at `values[0..dims]` and returns its id.
+pub fn Index.insert(mut s: Index, values: [f32], label: str, group: i64, score: f32) -> u32 {
+    s.insert_at(values, 0, label, group, score)
+}
+
+/// Inserts `values[off .. off + dims]` as a new vector and links it into the graph.
+pub fn Index.insert_at(mut s: Index, values: [f32], off: u64, label: str, group: i64, score: f32) -> u32 {
+    let id: u32 = s.count.to_u32()
+    let n2: f32 = 0.0
+    let mx: f32 = 0.0
+    for j in 0..s.dims {
+        let x: f32 = values[off + j]
+        s.vectors.push(x)
+        n2 += x * x
+        let ax: f32 = if x < 0.0 { -x } else { x }
+        if ax > mx { mx = ax }
+    }
+    let qn: f32 = if n2 > 0.0 { 1.0 / std.f32.sqrt(n2) } else { 0.0 }
+    s.inv_norms.push(qn)
+    let scale: f32 = if mx > 0.0 { mx / 127.0 } else { 1.0 }
+    s.q_scale.push(scale)
+    for j in 0..s.dims {
+        let x: f32 = values[off + j] / scale
+        let r: f32 = if x >= 0.0 { x + 0.5 } else { x - 0.5 }
+        s.quant.push(r.to_i8())
+    }
+    s.labels.push(label.clone())
+    s.groups.push(group)
+    s.scores.push(score)
+    s.deleted.push(0)
+    s.visited.push(0)
+    let lvl: u64 = level_for(id.to_u64())
+    s.levels.push(lvl.to_u8())
+    for _ in 0..M0 {
+        s.links0.push(0)
+    }
+    s.deg0.push(0)
+    s.up_base.push(s.up_links.len())
+    for _ in 0..lvl {
+        for _ in 0..M {
+            s.up_links.push(0)
+        }
+        s.up_deg.push(0)
+    }
+    s.count += 1
+    if id == 0u32 {
+        s.entry = 0u32
+        s.max_level = lvl
+        return id
+    }
+    let ep: u32 = s.entry
+    let ep_dist: f32 = dist_query_off(s, values, off, qn, s.metric, ep, false)
+    let top: u64 = s.max_level
+    let lc: u64 = top
+    loop {
+        if lc <= lvl {
+            let (cands, _ev) = search_layer(mut s, values, off, qn, s.metric, false, ep, ep_dist, EF_CONSTRUCTION, lc, false, 0)
+            let cap: u64 = if lc == 0 { M0 } else { M }
+            let selected: Vec<u32> = select_neighbors(s, cands, cap)
+            for i in 0..selected.len() {
+                set_link(mut s, id, lc, i, selected[i])
+            }
+            set_degree(mut s, id, lc, selected.len())
+            for i in 0..selected.len() {
+                add_link(mut s, selected[i], id, lc, cap)
+            }
+            if cands.len() > 0 {
+                ep = cands[0].id
+                ep_dist = cands[0].dist
+            }
+        } else {
+            let (nep, nd) = greedy_layer(mut s, values, off, qn, s.metric, false, ep, ep_dist, lc)
+            ep = nep
+            ep_dist = nd
+        }
+        if lc == 0 { break }
+        lc -= 1
+    }
+    if lvl > s.max_level {
+        s.max_level = lvl
+        s.entry = id
+    }
+    id
+}
+
+/// Top-k ANN search: greedy descent from the entry point through upper layers, ef-bounded
+/// best-first search on layer 0, then exact f32 rerank of the candidates (also covers the
+/// quantized mode, which only proposes candidates). Returns hits ascending and nodes evaluated.
+pub fn Index.search(mut s: Index, q: [f32], k: u64, ef_in: u64, metric: u8, use_quant: bool, filter: Option<i64>) -> (Vec<Hit>, u64) {
+    s.search_at(q, 0, k, ef_in, metric, use_quant, filter)
+}
+
+pub fn Index.search_at(mut s: Index, q: [f32], q_off: u64, k: u64, ef_in: u64, metric: u8, use_quant: bool, filter: Option<i64>) -> (Vec<Hit>, u64) {
+    let n2: f32 = 0.0
+    for j in 0..s.dims {
+        n2 += q[q_off + j] * q[q_off + j]
+    }
+    let q_inv: f32 = if n2 > 0.0 { 1.0 / std.f32.sqrt(n2) } else { 0.0 }
+    if s.count == 0 || k == 0 {
+        return (Vec.new<Hit>(), 0)
+    }
+    let ef: u64 = if ef_in < k { k } else { ef_in }
+    let has_filter: bool = filter.is_some()
+    let group: i64 = filter ?? 0
+    let ep: u32 = s.entry
+    let ep_dist: f32 = dist_query_off(s, q, q_off, q_inv, metric, ep, false)
+    let lc: u64 = s.max_level
+    loop {
+        if lc == 0 { break }
+        let (nep, nd) = greedy_layer(mut s, q, q_off, q_inv, metric, use_quant, ep, ep_dist, lc)
+        ep = nep
+        ep_dist = nd
+        lc -= 1
+    }
+    let (cands, visited) = search_layer(mut s, q, q_off, q_inv, metric, use_quant, ep, ep_dist, ef, 0, has_filter, group)
+    let heap: MaxHeap = MaxHeap.new()
+    for ci in 0..cands.len() {
+        let cid: u32 = cands[ci].id
+        let d: f32 = dist_query_off(s, q, q_off, q_inv, metric, cid, false)
+        if heap.len() < k {
+            heap.push(d, cid)
+        } else if pair_less(d, cid, heap.worst(), heap.ids[0]) {
+            let _ = heap.pop()
+            heap.push(d, cid)
+        }
+    }
+    let hits: Vec<Hit> = Vec.with_capacity<Hit>(heap.len())
+    loop {
+        match heap.pop() {
+            .Some(x) => hits.push(Hit { id: x.1, dist: x.0 }),
+            .None => break,
+        }
+    }
+    hits.reverse()
+    (hits, visited)
+}
+
+/// Tombstone delete: the node stays in the graph for routing but is excluded from results.
+pub fn Index.delete(mut s: Index, id: u32) -> bool {
+    let i: u64 = id.to_u64()
+    if i >= s.count { return false }
+    if s.deleted[i] != 0 { return false }
+    s.deleted[i] = 1
+    true
+}

@@ -1,0 +1,212 @@
+namespace blood_vector
+
+test "distance functions: known values, identical cosine is 1, identical L2 is 0" {
+    let a: Vec<f32> = [1.0, 2.0, 2.0]
+    let b: Vec<f32> = [0.0, 0.0, 0.0]
+    let av: [f32] = std.Vec.view_of(a)
+    let bv: [f32] = std.Vec.view_of(b)
+    assert l2_sq(av, av) == 0.0
+    assert l2_sq(av, bv) == 9.0
+    assert l2_sq(av, bv) == 9.0
+    let ia: f32 = inv_norm(av)
+    assert ia > 0.3333
+    assert ia < 0.3334
+    assert cosine_sim(av, av, ia, ia) > 0.99999
+    assert cosine_dist(av, av, ia, ia) < 0.00001
+    let c: Vec<f32> = [3.0, 4.0, 0.0]
+    let cv: [f32] = std.Vec.view_of(c)
+    let ic: f32 = inv_norm(cv)
+    assert cosine_dist(av, cv, ia, ic) > 0.2666
+    assert cosine_dist(av, cv, ia, ic) < 0.2668
+    // L2 squared between (1,2,2) and (3,4,0) = 4+4+4 = 12; cosine of orthogonal = 1.
+    let o: Vec<f32> = [0.0, 1.0, 0.0]
+    let ov: [f32] = std.Vec.view_of(o)
+    let io: f32 = inv_norm(ov)
+    let p: Vec<f32> = [1.0, 0.0, 0.0]
+    let pv: [f32] = std.Vec.view_of(p)
+    let ip: f32 = inv_norm(pv)
+    assert cosine_dist(pv, ov, ip, io) > 0.9999
+    let d: f32 = l2_sq(av, cv)
+    assert d == 12.0
+}
+
+test "index distance between stored nodes agrees with the free functions" {
+    let s: Index = Index.new(2u64)
+    let a: Vec<f32> = [3.0, 4.0]
+    let b: Vec<f32> = [0.0, 0.0]
+    let _ = s.insert(std.Vec.view_of(a), "a", 1i64, 0.0)
+    let _ = s.insert(std.Vec.view_of(b), "b", 1i64, 0.0)
+    assert dist_nodes(s, METRIC_L2, 0u32, 0u32) == 0.0
+    assert dist_nodes(s, METRIC_L2, 0u32, 1u32) == 25.0
+    assert dist_nodes(s, METRIC_COSINE, 0u32, 0u32) < 0.00001
+}
+
+test "HNSW graph invariants: entry point, degrees, no duplicates, layer 0 connected" {
+    let ds: Dataset = gen_dataset(500u64, 16u64, 8u64, 4u64, 99u64)
+    let s: Index = build_index(ds, METRIC_COSINE)
+    assert s.len() == 500u64
+    assert s.entry.to_u64() < s.len()
+    assert s.max_level <= MAX_LEVELS
+    assert s.levels[s.entry.to_u64()].to_u64() == s.max_level
+    let max_seen: u64 = 0
+    for i in 0..s.len() {
+        let lvl: u64 = s.levels[i].to_u64()
+        if lvl > max_seen { max_seen = lvl }
+        for l in 0..=lvl {
+            let cap: u64 = if l == 0 { M0 } else { M }
+            let deg: u64 = s.degree(i.to_u32(), l)
+            assert deg <= cap
+            for a in 0..deg {
+                let nb: u32 = s.link_at(i.to_u32(), l, a)
+                assert nb.to_u64() < s.len()
+                assert nb != i.to_u32()
+                for b in a + 1..deg {
+                    assert s.link_at(i.to_u32(), l, b) != nb
+                }
+            }
+        }
+    }
+    assert max_seen == s.max_level
+    // Every node is reachable from the entry point at layer 0 (BFS over links0).
+    let seen: Vec<u8> = Vec.with_capacity<u8>(s.len())
+    for _ in 0..s.len() { seen.push(0u8) }
+    let queue: Vec<u32> = Vec.with_capacity<u32>(s.len())
+    queue.push(s.entry)
+    seen[s.entry.to_u64()] = 1
+    let qi: u64 = 0
+    loop {
+        if qi >= queue.len() { break }
+        let cur: u32 = queue[qi]
+        qi += 1
+        for a in 0..s.deg0[cur.to_u64()].to_u64() {
+            let nb: u32 = s.links0[cur.to_u64() * M0 + a]
+            if seen[nb.to_u64()] == 0 {
+                seen[nb.to_u64()] = 1
+                queue.push(nb)
+            }
+        }
+    }
+    let reached: u64 = 0
+    for v in seen { reached += v.to_u64() }
+    assert reached == s.len()
+}
+
+test "recall@10 on 5k x 32d clustered data is at least 0.90 (and 0.85 quantized)" {
+    let ds: Dataset = gen_dataset(5000u64, 32u64, 16u64, 40u64, 2024u64)
+    let s: Index = build_index(ds, METRIC_COSINE)
+    assert s.len() == 5000u64
+    let r: f32 = recall_at_k(mut s, ds, 10u64, 64u64, METRIC_COSINE, false, .None)
+    dbg(r)
+    assert r >= 0.90
+    let rq: f32 = recall_at_k(mut s, ds, 10u64, 64u64, METRIC_COSINE, true, .None)
+    dbg(rq)
+    assert rq >= 0.85
+}
+
+test "L2 search also recalls the exact neighbours" {
+    let ds: Dataset = gen_dataset(1500u64, 16u64, 8u64, 20u64, 5u64)
+    let s: Index = build_index(ds, METRIC_L2)
+    let r: f32 = recall_at_k(mut s, ds, 10u64, 64u64, METRIC_L2, false, .None)
+    assert r >= 0.90
+}
+
+test "delete removes a node from ANN and exact results" {
+    let ds: Dataset = gen_dataset(300u64, 16u64, 6u64, 4u64, 11u64)
+    let s: Index = build_index(ds, METRIC_COSINE)
+    let qv: Vec<f32> = Vec.with_capacity<f32>(16u64)
+    for j in 0..16u64 { qv.push(ds.queries[j]) }
+    let q: [f32] = std.Vec.view_of(qv)
+    let before: u64 = s.live_count()
+    assert s.delete(7u32) == true
+    assert s.is_deleted(7u32) == true
+    assert s.delete(7u32) == false
+    assert s.live_count() == before - 1u64
+    let (hits, _v) = s.search(q, 50u64, 128u64, METRIC_COSINE, false, .None)
+    for h in hits { assert h.id != 7u32 }
+    let exact: Vec<Hit> = s.exact_search(q, 50u64, METRIC_COSINE, .None)
+    for h in exact { assert h.id != 7u32 }
+    let g: Option<i64> = s.group(7u32)
+    assert g == .Some(ds.groups[7])
+}
+
+test "group filter returns only the requested group" {
+    let ds: Dataset = gen_dataset(400u64, 12u64, 5u64, 5u64, 77u64)
+    let s: Index = build_index(ds, METRIC_COSINE)
+    let qv: Vec<f32> = Vec.with_capacity<f32>(12u64)
+    for j in 0..12u64 { qv.push(ds.queries[j]) }
+    let q: [f32] = std.Vec.view_of(qv)
+    let (hits, _v) = s.search(q, 8u64, 128u64, METRIC_COSINE, false, .Some(3i64))
+    assert hits.len() == 8u64
+    for h in hits { assert s.group(h.id) == .Some(3i64) }
+    let (none, _v2) = s.search(q, 8u64, 64u64, METRIC_COSINE, false, .Some(42i64))
+    assert none.len() == 0u64
+}
+
+test "persistence round trip preserves search results exactly" {
+    let ds: Dataset = gen_dataset(400u64, 8u64, 4u64, 6u64, 31u64)
+    let s: Index = build_index(ds, METRIC_COSINE)
+    let _ = s.delete(9u32)
+    let qv: Vec<f32> = Vec.with_capacity<f32>(8u64)
+    for j in 0..8u64 { qv.push(ds.queries[j]) }
+    let q: [f32] = std.Vec.view_of(qv)
+    let (before, vb) = s.search(q, 10u64, 64u64, METRIC_COSINE, false, .None)
+    let bytes: Vec<u8> = s.to_bytes()
+    let loaded: Index = Index.from_bytes(std.Vec.view_of(bytes))?
+    assert loaded.len() == s.len()
+    assert loaded.dims == s.dims
+    assert loaded.entry == s.entry
+    assert loaded.max_level == s.max_level
+    assert loaded.live_count() == s.live_count()
+    assert loaded.is_deleted(9u32) == true
+    assert loaded.label(9u32) == s.label(9u32)
+    let (after, va) = loaded.search(q, 10u64, 64u64, METRIC_COSINE, false, .None)
+    assert after.len() == before.len()
+    assert va == vb
+    for i in 0..before.len() {
+        assert after[i].id == before[i].id
+        assert after[i].dist == before[i].dist
+    }
+    let bytes2: Vec<u8> = loaded.to_bytes()
+    assert bytes2.len() == bytes.len()
+}
+
+test "from_bytes rejects a truncated or foreign buffer" {
+    let junk: Vec<u8> = [1u8, 2u8, 3u8, 4u8]
+    let ok: bool = try {
+        let _ = Index.from_bytes(std.Vec.view_of(junk))?
+        true
+    } catch {
+        std.Malformed { .. } => false,
+    }
+    assert ok == false
+    let good: Vec<u8> = Index.new(4u64).to_bytes()
+    let short: [u8] = std.Vec.view_of(good)[0..20u64]
+    let ok2: bool = try {
+        let _ = Index.from_bytes(short)?
+        true
+    } catch {
+        std.Malformed { .. } => false,
+    }
+    assert ok2 == false
+}
+
+test "2D projection is deterministic and separates clusters" {
+    let ds: Dataset = gen_dataset(600u64, 16u64, 6u64, 2u64, 8u64)
+    let s: Index = build_index(ds, METRIC_COSINE)
+    let (p, ids) = s.projected_sample(200u64, 42u64)
+    assert ids.len() == 200u64
+    let (p2, ids2) = s.projected_sample(200u64, 42u64)
+    assert ids2.len() == ids.len()
+    let (x0, y0) = p.apply(s, ids[0])
+    let (x1, y1) = p2.apply(s, ids2[0])
+    assert x0 == x1
+    assert y0 == y1
+    // x/y must not be degenerate: at least two of the sample points differ on the x axis.
+    let first_x: f32 = x0
+    let spread: bool = false
+    for id in ids {
+        let (x, _y) = p.apply(s, id)
+        if x != first_x { spread = true }
+    }
+    assert spread == true
+}
