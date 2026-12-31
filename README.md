@@ -300,6 +300,10 @@ unknown id, double delete and unknown route.
 6. hnswlib comparison on a host where it installs; uniform (non-clustered) dataset recall
    curve where HNSW recall is non-trivial.
 
+## BloodWorks
+
+Part of the [BloodWorks](https://github.com/tarunag10/BloodWorks) Blood fleet (hub README, catalog and the generated per-repo verification ledger: [docs/FLEET_VERIFICATION.md](https://github.com/tarunag10/BloodWorks/blob/main/docs/FLEET_VERIFICATION.md)).
+
 ## License
 
 MIT, see [LICENSE](LICENSE) (the repo had no LICENSE file in its history; one was added
