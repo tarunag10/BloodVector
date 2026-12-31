@@ -1,0 +1,400 @@
+namespace blood_vector
+
+/// Route table, in the order `dispatch` numbers them.
+pub fn routes() -> Vec<http.Endpoint> {
+    [
+        http.get_route("/"),
+        http.get_route("/api/health"),
+        http.get_route("/api/stats"),
+        http.get_route("/api/sample"),
+        http.post_route("/api/vectors"),
+        http.post_route("/api/search"),
+        http.get_route("/api/vectors/{id}"),
+        http.delete_route("/api/vectors/{id}"),
+    ]
+}
+
+@derive(std.Json)
+struct InsertVector {
+    label: str = "",
+    group: i64 = 0,
+    values: Vec<f32>,
+}
+
+@derive(std.Json)
+struct InsertBody {
+    vectors: Vec<InsertVector>,
+}
+
+@derive(std.Json)
+struct Inserted {
+    inserted: u64,
+    ids: Vec<u32>,
+}
+
+@derive(std.Json)
+struct SearchBody {
+    vector: Vec<f32>,
+    k: u64 = 10,
+    ef: u64 = 64,
+    metric: Option<str>,
+    group: Option<i64>,
+    quantized: bool = false,
+}
+
+@derive(std.Json)
+struct ResultItem {
+    id: u32,
+    label: str,
+    group: i64,
+    score: f32,
+    distance: f32,
+}
+
+@derive(std.Json)
+struct SearchResponse {
+    results: Vec<ResultItem>,
+    visited: u64,
+    ms: f64,
+    k: u64,
+    ef: u64,
+    metric: str,
+    quantized: bool,
+}
+
+@derive(std.Json)
+struct Health {
+    ok: bool,
+    vectors: u64,
+    dims: u64,
+}
+
+@derive(std.Json)
+struct Stats {
+    vectors: u64,
+    live: u64,
+    deleted: u64,
+    dims: u64,
+    metric: str,
+    m: u64,
+    m0: u64,
+    ef_construction: u64,
+    ef_search: u64,
+    max_level: u64,
+    entry: u32,
+    upper_nodes: u64,
+    memory_bytes: u64,
+    data_path: str,
+}
+
+@derive(std.Json)
+struct Point {
+    id: u32,
+    label: str,
+    group: i64,
+    x: f32,
+    y: f32,
+}
+
+@derive(std.Json)
+struct QueryPoint {
+    x: f32,
+    y: f32,
+}
+
+@derive(std.Json)
+struct SampleResponse {
+    projection: str,
+    points: Vec<Point>,
+    query: Option<QueryPoint>,
+    total: u64,
+    query_error: Option<str>,
+}
+
+@derive(std.Json)
+struct VectorResponse {
+    id: u32,
+    label: str,
+    group: i64,
+    score: f32,
+    deleted: bool,
+    values: Vec<f32>,
+}
+
+/// Metric name used in JSON responses and accepted in requests.
+priv fn metric_name(m: u8) -> str {
+    if m == METRIC_L2 { "l2" } else { "cosine" }
+}
+
+/// Parses a query-string parameter like `n=200` out of a raw query string.
+priv fn query_param(q: str, key: str) -> Option<str> {
+    for part in std.text.split(q, "&") {
+        let kv = try {
+            std.text.split_once(part, "=")?
+        } catch {
+            std.NotFound { .. } => continue,
+        }
+        if kv.before == key { return .Some(kv.after.clone()) }
+    }
+    .None
+}
+
+priv fn query_u64(q: str, key: str, fallback: u64) -> u64 {
+    match query_param(q, key) {
+        .Some(v) => std.num.parse_u64(v) catch { _ => fallback },
+        .None => fallback,
+    }
+}
+
+/// Parses a comma/space separated list of floats (`1, 0.5, -2`). Returns the values and the
+/// number of tokens that failed to parse.
+priv fn parse_vector_text(text: str) -> (Vec<f32>, u64) {
+    let out: Vec<f32> = Vec.new<f32>()
+    let bad: u64 = 0
+    for raw in std.text.split(text, ",") {
+        let t: str = std.text.trim(raw)
+        if t.len() == 0 { continue }
+        let v: f32 = std.num.parse_f32(t) catch { _ => { bad += 1; continue } }
+        out.push(v)
+    }
+    (out, bad)
+}
+
+priv fn dispatch(state: std.sync.Shared<std.sync.Mutex<Index>>, data_path: str, req: http.Request) -> http.Response needs { std.sys.Fs } {
+    match req.route_id() {
+        0u32 => http.Response.text(200, INDEX_HTML.clone()).with_content_type("text/html; charset=utf-8"),
+        1u32 => {
+            let h: Health = std.sync.Shared.with_mutex(state, { s =>
+                Health { ok: true, vectors: s.live_count(), dims: s.dims }
+            })
+            http.Response.json(200, h)
+        }
+        2u32 => {
+            let st: Stats = std.sync.Shared.with_mutex(state, { s =>
+                let upper: u64 = s.upper_nodes()
+                Stats {
+                    vectors: s.count,
+                    live: s.live_count(),
+                    deleted: s.count - s.live_count(),
+                    dims: s.dims,
+                    metric: metric_name(s.metric),
+                    m: M,
+                    m0: M0,
+                    ef_construction: EF_CONSTRUCTION,
+                    ef_search: s.default_ef,
+                    max_level: s.max_level,
+                    entry: s.entry,
+                    upper_nodes: upper,
+                    memory_bytes: s.memory_bytes(),
+                    data_path: data_path.clone(),
+                }
+            })
+            http.Response.json(200, st)
+        }
+        3u32 => {
+            let q: str = std.bytes.to_str(req.query()) catch { _ => "" }
+            let n: u64 = query_u64(q, "n", 200u64)
+            let capped: u64 = if n > 1000u64 { 1000u64 } else { n }
+            let seed: u64 = query_u64(q, "seed", 42u64)
+            let qtext: Option<str> = query_param(q, "q")
+            let (res, dims): (SampleResponse, u64) = std.sync.Shared.with_mutex(state, { s =>
+                let (p, ids) = s.projected_sample(capped, seed)
+                let pts: Vec<Point> = Vec.with_capacity<Point>(ids.len())
+                for id in ids {
+                    let (x, y) = p.apply(s, id)
+                    pts.push(Point {
+                        id: id,
+                        label: s.label(id) ?? "",
+                        group: s.group(id) ?? 0i64,
+                        x: x,
+                        y: y,
+                    })
+                }
+                let total: u64 = s.live_count()
+                let d: u64 = s.dims
+                let query: Option<QueryPoint> = .None
+                let qerr: Option<str> = .None
+                let built: SampleResponse = SampleResponse {
+                    projection: "pca-2 / power-iteration (mean-centred, 16 iters)",
+                    points: pts,
+                    query: query,
+                    total: total,
+                    query_error: qerr,
+                }
+                (built, d)
+            })
+            let mut_q: Option<QueryPoint> = res.query
+            let mut_err: Option<str> = res.query_error
+            if qtext is .Some(qt) {
+                let (vals, bad) = parse_vector_text(qt)
+                if bad > 0u64 {
+                    mut_err = .Some("q contains a non-numeric token")
+                } else if vals.len() != dims {
+                    mut_err = .Some("q length must equal the index dims")
+                } else {
+                    let qp: Option<QueryPoint> = std.sync.Shared.with_mutex(state, { s =>
+                        let (p, _ids) = s.projected_sample(capped, seed)
+                        let (qx, qy) = p.apply_values(vals)
+                        .Some(QueryPoint { x: qx, y: qy })
+                    })
+                    mut_q = qp
+                }
+            }
+            http.Response.json(200, SampleResponse {
+                projection: res.projection,
+                points: res.points,
+                query: mut_q,
+                total: res.total,
+                query_error: mut_err,
+            })
+        }
+        4u32 => {
+            let body: InsertBody = std.json.decode_bytes<InsertBody>(req.body_bytes()) catch {
+                _ => return http.Response.error_json(400, "invalid_json", "body must be {\"vectors\":[{\"label\":\"...\",\"group\":1,\"values\":[...]}]}")
+            }
+            if body.vectors.len() == 0 {
+                return http.Response.error_json(400, "empty_batch", "vectors must contain at least one entry")
+            }
+            let dims: u64 = std.sync.Shared.with_mutex(state, { s => s.dims })
+            for v in body.vectors {
+                if v.values.len() != dims {
+                    return http.Response.error_json(400, "dimension_mismatch", "every vector must have exactly ${dims} values")
+                }
+            }
+            let ids: Vec<u32> = Vec.with_capacity<u32>(body.vectors.len())
+            let snap: Vec<u8> = std.sync.Shared.with_mutex(state, { mut s =>
+                for v in body.vectors {
+                    let vals: [f32] = std.Vec.view_of(v.values)
+                    let lbl: str = if v.label.len() == 0 { "vec-${s.count}" } else { v.label.clone() }
+                    let id: u32 = s.insert(vals, lbl, v.group, 0.0)
+                    ids.push(id)
+                }
+                s.to_bytes()
+            })
+            try {
+                std.sys.Fs.write_atomic(data_path, snap)?
+            } catch {
+                _ => return http.Response.error_json(500, "persist_failed", "could not write ${data_path}"),
+            }
+            http.Response.json(201, Inserted { inserted: ids.len(), ids: ids })
+        }
+        5u32 => {
+            let body: SearchBody = std.json.decode_bytes<SearchBody>(req.body_bytes()) catch {
+                _ => return http.Response.error_json(400, "invalid_json", "body must be {\"vector\":[...],\"k\":10,\"metric\":\"cosine\",\"group\":null,\"ef\":64}")
+            }
+            let mut_metric: u8 = METRIC_COSINE
+            if body.metric is .Some(m) {
+                if m == "l2" { mut_metric = METRIC_L2 }
+                else if m == "cosine" { mut_metric = METRIC_COSINE }
+                else { return http.Response.error_json(400, "invalid_metric", "metric must be \"cosine\" or \"l2\"") }
+            }
+            if body.k == 0u64 || body.k > 200u64 {
+                return http.Response.error_json(400, "invalid_k", "k must be between 1 and 200")
+            }
+            let dims: u64 = std.sync.Shared.with_mutex(state, { s => s.dims })
+            if body.vector.len() != dims {
+                return http.Response.error_json(400, "dimension_mismatch", "vector must have exactly ${dims} values")
+            }
+            let k: u64 = body.k
+            let ef: u64 = if body.ef < k { k } else if body.ef > 512u64 { 512u64 } else { body.ef }
+            let quant: bool = body.quantized
+            let filter: Option<i64> = body.group
+            let qv: [f32] = std.Vec.view_of(body.vector)
+            let t0: u64 = std.perf.now_ns()
+            let (items, visited): (Vec<ResultItem>, u64) = std.sync.Shared.with_mutex(state, { mut s =>
+                let (hits, vis) = s.search(qv, k, ef, mut_metric, quant, filter)
+                let out: Vec<ResultItem> = Vec.with_capacity<ResultItem>(hits.len())
+                for h in hits {
+                    out.push(ResultItem {
+                        id: h.id,
+                        label: s.label(h.id) ?? "",
+                        group: s.group(h.id) ?? 0i64,
+                        score: s.score(h.id) ?? 0.0,
+                        distance: h.dist,
+                    })
+                }
+                (out, vis)
+            })
+            let t1: u64 = std.perf.now_ns()
+            http.Response.json(200, SearchResponse {
+                results: items,
+                visited: visited,
+                ms: (t1 - t0).to_f64() / 1000000.0,
+                k: k,
+                ef: ef,
+                metric: metric_name(mut_metric),
+                quantized: quant,
+            })
+        }
+        6u32 => {
+            let raw: str = req.param(0u64) ?? ""
+            let id64: u64 = std.num.parse_u64(raw) catch {
+                _ => return http.Response.error_json(400, "invalid_id", "id must be an unsigned integer"),
+            }
+            let found: Option<VectorResponse> = std.sync.Shared.with_mutex(state, { s =>
+                if id64 >= s.count { return .None }
+                let id: u32 = id64.to_u32()
+                let vals: Vec<f32> = s.vector(id) ?? Vec.new<f32>()
+                .Some(VectorResponse {
+                    id: id,
+                    label: s.label(id) ?? "",
+                    group: s.group(id) ?? 0i64,
+                    score: s.score(id) ?? 0.0,
+                    deleted: s.is_deleted(id),
+                    values: vals,
+                })
+            })
+            match found {
+                .Some(v) => http.Response.json(200, v),
+                .None => http.Response.error_json(404, "not_found", "vector ${id64} not found"),
+            }
+        }
+        7u32 => {
+            let raw: str = req.param(0u64) ?? ""
+            let id64: u64 = std.num.parse_u64(raw) catch {
+                _ => return http.Response.error_json(400, "invalid_id", "id must be an unsigned integer"),
+            }
+            let outcome: i64 = std.sync.Shared.with_mutex(state, { mut s =>
+                if id64 >= s.count { return 0i64 }
+                if s.is_deleted(id64.to_u32()) { return 0i64 }
+                let ok: bool = s.delete(id64.to_u32())
+                if !ok { return 0i64 }
+                let snap: Vec<u8> = s.to_bytes()
+                let wrote: i64 = try {
+                    std.sys.Fs.write_atomic(data_path, snap)?
+                    2i64
+                } catch {
+                    _ => 1i64,
+                }
+                wrote
+            })
+            if outcome == 0i64 {
+                return http.Response.error_json(404, "not_found", "vector ${id64} not found")
+            }
+            http.Response.no_content()
+        }
+        _ => http.Response.error_json(404, "not_found", "route not found"),
+    }
+}
+
+/// `http.App` layer: the JSON API and inline web console over a shared `Index`. Every mutation
+/// rewrites `data_path` atomically so a restart resumes from disk.
+priv fn make_state(move index: Index) -> std.sync.Shared<std.sync.Mutex<Index>> {
+    std.sync.Shared.new_mutex<Index>(index)
+}
+
+pub layer App(move index: Index, move data_path: str): http.App needs { std.sys.Fs } {
+    let state: std.sync.Shared<std.sync.Mutex<Index>> = make_state(index)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let rts: Vec<http.Endpoint> = routes()
+        for i in 0..rts.len() {
+            b.add_endpoint(rts[i], i.to_u32())?
+        }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        dispatch(state, data_path, req)
+    }
+}

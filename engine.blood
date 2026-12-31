@@ -302,6 +302,15 @@ pub fn Index.deleted_count(s: Index) -> u64 {
     s.count - s.live_count()
 }
 
+/// Number of nodes that live above layer 0.
+pub fn Index.upper_nodes(s: Index) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.count {
+        if s.levels[i] > 0u8 { n += 1 }
+    }
+    n
+}
+
 /// Squared L2 distance between two equal-length slices.
 pub fn l2_sq(a: [f32], b: [f32]) -> f32 {
     let sum: f32 = 0.0

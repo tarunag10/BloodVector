@@ -1,5 +1,243 @@
 namespace blood_vector
 
-pub fn main() -> u8 {
+const DEFAULT_DATA: str = "data/vectors.bin"
+const DEFAULT_PORT: u64 = 8112
+
+priv fn usage() -> str {
+    "bloodvector - HNSW vector index in native Blood\n\nusage: bloodvector <command> [args]\n\ncommands:\n  bench [n] [dims]        build a clustered index, measure build/search/recall (JSON)\n  serve [--port N] [--data FILE]\n                          seed if missing, serve HTTP API + web UI (default port 8112)\n  info [--data FILE]      print index statistics from a data file (JSON)\n  help                    this text\n\ndefaults: n=20000 dims=64 clusters=64 queries=100 k=10 ef=64; data=data/vectors.bin\n"
+}
+
+priv fn flag_value(args: Vec<str>, flag: str, fallback: str) -> str {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1 < args.len() {
+            return args[i + 1].clone()
+        }
+    }
+    fallback.clone()
+}
+
+/// Rolling FNV-style hash over the raw f32 bit patterns, used to prove the benchmark dataset
+/// matches the Python baseline bit for bit.
+pub fn data_checksum(data: Vec<f32>) -> u64 {
+    let h: u64 = 1469598103934665603u64
+    for x in data {
+        let bits: u64 = std.f32.to_bits(x).to_u64()
+        h = (h ^ bits).wrapping_mul(1099511628211u64)
+    }
+    h
+}
+
+priv fn percentile(sorted: Vec<u64>, pct: u64) -> u64 {
+    let n: u64 = sorted.len()
+    if n == 0 { return 0u64 }
+    let idx: u64 = (n * pct) / 100u64
+    let clamped: u64 = if idx >= n { n - 1u64 } else { idx }
+    sorted[clamped]
+}
+
+/// Benchmark: generate the clustered dataset, build the HNSW index, time `nq` top-10 queries
+/// against exact brute force and emit one JSON object.
+priv fn bench_cmd(n: u64, dims: u64) -> u8 needs { std.sys.Host } {
+    let clusters: u64 = if n >= 640u64 { 64u64 } else { 16u64 }
+    let nq: u64 = 100u64
+    let k: u64 = 10u64
+    let ef: u64 = 64u64
+    let ds: Dataset = gen_dataset(n, dims, clusters, nq, 7777u64)
+    let checksum: u64 = data_checksum(ds.data)
+    let t0: u64 = std.perf.now_ns()
+    let s: Index = build_index(ds, METRIC_COSINE)
+    let build_ns: u64 = std.perf.now_ns() - t0
+    let all: [f32] = std.Vec.view_of(ds.data)
+    let qtime: Vec<u64> = Vec.with_capacity<u64>(nq)
+    let qtotal: u64 = 0
+    let hits_ok: u64 = 0
+    let ex_total: u64 = 0
+    for qi in 0..nq {
+        let off: u64 = qi * dims
+        let tq: u64 = std.perf.now_ns()
+        let (hits, _vis) = s.search_at(all, off, k, ef, METRIC_COSINE, false, .None)
+        let dt: u64 = std.perf.now_ns() - tq
+        qtime.push(dt)
+        qtotal += dt
+        let te: u64 = std.perf.now_ns()
+        let exact: Vec<Hit> = s.exact_search_at(all, off, k, METRIC_COSINE, .None)
+        ex_total += std.perf.now_ns() - te
+        for h in hits {
+            for e in exact {
+                if h.id == e.id { hits_ok += 1 }
+            }
+        }
+    }
+    // Quantized (int8) search: recall and latency on the same queries.
+    let qq_total: u64 = 0
+    let qq_ok: u64 = 0
+    for qi in 0..nq {
+        let off: u64 = qi * dims
+        let tq: u64 = std.perf.now_ns()
+        let (hits, _vis) = s.search_at(all, off, k, ef, METRIC_COSINE, true, .None)
+        qq_total += std.perf.now_ns() - tq
+        let exact: Vec<Hit> = s.exact_search_at(all, off, k, METRIC_COSINE, .None)
+        for h in hits {
+            for e in exact {
+                if h.id == e.id { qq_ok += 1 }
+            }
+        }
+    }
+    // Sort a copy of the per-query latencies for percentiles.
+    let sorted: Vec<u64> = Vec.with_capacity<u64>(nq)
+    for x in qtime { sorted.push(x) }
+    for i in 1..nq {
+        let x: u64 = sorted[i]
+        let j: u64 = i
+        loop {
+            if j == 0 { break }
+            if sorted[j - 1] > x {
+                sorted[j] = sorted[j - 1]
+                j -= 1
+            } else {
+                break
+            }
+        }
+        sorted[j] = x
+    }
+    let p50: u64 = percentile(sorted, 50u64)
+    let p95: u64 = percentile(sorted, 95u64)
+    let qps: f64 = if qtotal > 0u64 { (nq.to_f64() * 1000000000.0) / qtotal.to_f64() } else { 0.0 }
+    let recall: f64 = hits_ok.to_f64() / (nq * k).to_f64()
+    let recall_q: f64 = qq_ok.to_f64() / (nq * k).to_f64()
+    let mem: u64 = s.memory_bytes()
+    let b: std.text.Builder = std.text.Builder.with_capacity(512)
+    b.push_str("{\"n\":${n},\"dims\":${dims},\"clusters\":${clusters},\"nq\":${nq},\"k\":${k},\"ef\":${ef},")
+    b.push_str("\"metric\":\"cosine\",\"dataset_checksum\":${checksum},")
+    b.push_str("\"build_ns\":${build_ns},\"query_ns_total\":${qtotal},\"qps\":${qps},")
+    b.push_str("\"p50_ns\":${p50},\"p95_ns\":${p95},\"recall_at_10\":${recall},")
+    b.push_str("\"quantized_query_ns_total\":${qq_total},\"recall_at_10_int8\":${recall_q},")
+    b.push_str("\"exact_query_ns_total\":${ex_total},\"memory_bytes\":${mem},")
+    b.push_str("\"vectors\":${s.count},\"max_level\":${s.max_level},\"upper_nodes\":${s.upper_nodes()}")
+    b.push_str("}\n")
+    std.sys.Stdio.write_out(b.finish()) ?? ()
     0u8
+}
+
+/// Stats JSON shared by `info` (and documented in the README).
+priv fn info_json(s: Index, path: str) -> str {
+    let b: std.text.Builder = std.text.Builder.with_capacity(320)
+    b.push_str("{\"path\":\"${path}\",\"vectors\":${s.count},\"live\":${s.live_count()},")
+    b.push_str("\"deleted\":${s.deleted_count()},\"dims\":${s.dims},")
+    let mname: str = if s.metric == METRIC_L2 { "l2" } else { "cosine" }
+    b.push_str("\"metric\":\"${mname}\",\"m\":${M},\"m0\":${M0},")
+    b.push_str("\"ef_construction\":${EF_CONSTRUCTION},\"ef_search\":${s.default_ef},")
+    b.push_str("\"max_level\":${s.max_level},\"entry\":${s.entry},")
+    b.push_str("\"upper_nodes\":${s.upper_nodes()},\"memory_bytes\":${s.memory_bytes()}}\n")
+    b.finish()
+}
+
+priv fn info_cmd(data_path: str) -> u8 needs { std.sys.Host } {
+    let idx: Index = try {
+        load_index(data_path)?
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("bloodvector: cannot read index at ${data_path}")
+            return 1u8
+        }
+    }
+    std.sys.Stdio.write_out(info_json(idx, data_path)) ?? ()
+    0u8
+}
+
+priv fn ensure_parent(data_path: str) -> () needs { std.sys.Fs } {
+    let parent: str = try {
+        std.path.parent(data_path)?
+    } catch {
+        std.NotFound { .. } => "",
+    }
+    if parent.len() > 0 {
+        std.sys.Fs.make_dir_all(parent) ?? ()
+    }
+}
+
+/// Loads the index at `data_path`; if the file does not exist or is unreadable, seeds
+/// `SEED_N` synthetic clustered vectors (dim 32, 16 clusters) and writes the file.
+priv fn open_or_seed(data_path: str) -> Index needs { std.sys.Fs } {
+    ensure_parent(data_path)
+    let loaded: Option<Index> = try {
+        .Some(load_index(data_path)?)
+    } catch {
+        _ => .None
+    }
+    match loaded {
+        .Some(idx) => idx,
+        .None => {
+            let ds: Dataset = gen_dataset(2000u64, 32u64, 16u64, 0u64, 7u64)
+            let built: Index = build_index(ds, METRIC_COSINE)
+            let _ok: bool = try {
+                save_index(built, data_path)?
+                true
+            } catch {
+                _ => false,
+            }
+            built
+        }
+    }
+}
+
+priv fn serve_cmd(port: u16, data_path: str) -> u8 needs { std.sys.Host } {
+    let idx: Index = open_or_seed(data_path)
+    let count: u64 = idx.live_count()
+    provide { App(move idx, data_path.clone()) } {
+        std.sys.Stdio.eprintln("bloodvector: http://127.0.0.1:${port} data=${data_path} vectors=${count}")
+        try {
+            http.serve(port)?
+            0u8
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("bloodvector: serve failed on port ${port}")
+                1u8
+            }
+        }
+    }
+}
+
+priv fn run() -> u8 needs { std.sys.Host } {
+    let args: Vec<str> = std.os.args()
+    if args.len() == 0 {
+        std.sys.Stdio.write_out(usage()) ?? ()
+        return 2u8
+    }
+    let cmd: str = args[0]
+    match cmd {
+        "help" | "--help" | "-h" => {
+            std.sys.Stdio.write_out(usage()) ?? ()
+            0u8
+        }
+        "bench" => {
+            let n: u64 = if args.len() >= 2 { std.num.parse_u64(args[1]) catch { _ => 20000 } } else { 20000 }
+            let dims: u64 = if args.len() >= 3 { std.num.parse_u64(args[2]) catch { _ => 64 } } else { 64 }
+            let nn: u64 = if n < 10u64 { 10u64 } else { n }
+            let dd: u64 = if dims < 2u64 { 2u64 } else { dims }
+            bench_cmd(nn, dd)
+        }
+        "info" => {
+            let data_path: str = flag_value(args, "--data", DEFAULT_DATA)
+            info_cmd(data_path)
+        }
+        "serve" => {
+            let port_s: str = flag_value(args, "--port", "8112")
+            let data_path: str = flag_value(args, "--data", DEFAULT_DATA)
+            let port: u64 = std.num.parse_u64(port_s) catch { _ => DEFAULT_PORT }
+            let p: u16 = if port == 0u64 || port > 65535u64 { DEFAULT_PORT.to_u16() } else { port.to_u16() }
+            serve_cmd(p, data_path)
+        }
+        _ => {
+            std.sys.Stdio.eprintln("bloodvector: unknown command '${cmd}'")
+            std.sys.Stdio.eprintln(usage())
+            2u8
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run()
+    }
 }

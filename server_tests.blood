@@ -1,0 +1,122 @@
+namespace blood_vector
+
+priv fn test_index(n: u64, dims: u64, clusters: u64, seed: u64) -> Index {
+    let ds: Dataset = gen_dataset(n, dims, clusters, 0u64, seed)
+    build_index(ds, METRIC_COSINE)
+}
+
+priv fn body_text(r: http.Response) -> str {
+    match r.body {
+        http.Body.Text(s) => s.clone(),
+        _ => "",
+    }
+}
+
+test "serves the web console at /" {
+    provide { std.sys.SystemFs, App(test_index(120u64, 8u64, 4u64, 1u64), "data/test-server-ui.bin") } {
+        let res: http.Response = http.call(.Get, "/")
+        assert res.status == 200u16
+        assert res.content_type.starts_with("text/html")
+        let html: str = body_text(res)
+        assert html.contains("BloodVector")
+        assert html.contains("<canvas")
+        assert html.contains("/api/search")
+    }
+}
+
+test "health and stats report the seeded index" {
+    provide { std.sys.SystemFs, App(test_index(120u64, 8u64, 4u64, 2u64), "data/test-server-stats.bin") } {
+        let h: http.Response = http.call(.Get, "/api/health")
+        assert h.status == 200u16
+        let ht: str = body_text(h)
+        assert ht.contains("\"ok\":true")
+        assert ht.contains("\"vectors\":120")
+        assert ht.contains("\"dims\":8")
+        let s: http.Response = http.call(.Get, "/api/stats")
+        assert s.status == 200u16
+        let st: str = body_text(s)
+        assert st.contains("\"m\":16")
+        assert st.contains("\"m0\":32")
+        assert st.contains("\"metric\":\"cosine\"")
+        assert st.contains("\"memory_bytes\":")
+    }
+}
+
+test "insert, get, search and delete over the API" {
+    provide { std.sys.SystemFs, App(Index.new(4u64), "data/test-server-crud.bin") } {
+        let body: str = r#"{"vectors":[{"label":"a","group":1,"values":[1,0,0,0]},{"label":"b","group":2,"values":[0,1,0,0]},{"label":"c","group":2,"values":[0,0,1,0]}]}"#
+        let created: http.Response = http.call(.Post, "/api/vectors", "content-type: application/json\r\n", body)
+        assert created.status == 201u16
+        assert body_text(created).contains("\"inserted\":3")
+
+        let got: http.Response = http.call(.Get, "/api/vectors/1")
+        assert got.status == 200u16
+        assert body_text(got).contains("\"label\":\"b\"")
+        assert body_text(got).contains("\"group\":2")
+
+        let found: http.Response = http.call(.Post, "/api/search", "content-type: application/json\r\n", r#"{"vector":[0,1,0,0],"k":2,"metric":"l2"}"#)
+        assert found.status == 200u16
+        let ft: str = body_text(found)
+        assert ft.contains("\"label\":\"b\"")
+        assert ft.contains("\"results\":[")
+
+        let filtered: http.Response = http.call(.Post, "/api/search", "content-type: application/json\r\n", r#"{"vector":[1,0,0,0],"k":5,"metric":"cosine","group":2}"#)
+        assert filtered.status == 200u16
+        assert body_text(filtered).contains("\"label\":\"b\"")
+        assert !body_text(filtered).contains("\"label\":\"a\"")
+
+        let del: http.Response = http.call(.Delete, "/api/vectors/1")
+        assert del.status == 204u16
+        let del2: http.Response = http.call(.Delete, "/api/vectors/1")
+        assert del2.status == 404u16
+        let after: http.Response = http.call(.Post, "/api/search", "content-type: application/json\r\n", r#"{"vector":[0,1,0,0],"k":3,"metric":"l2"}"#)
+        assert after.status == 200u16
+        assert !body_text(after).contains("\"label\":\"b\"")
+    }
+}
+
+test "sample returns projected points and projects an optional query" {
+    provide { std.sys.SystemFs, App(test_index(160u64, 8u64, 4u64, 3u64), "data/test-server-sample.bin") } {
+        let s: http.Response = http.call(.Get, "/api/sample?n=40")
+        assert s.status == 200u16
+        let st: str = body_text(s)
+        assert st.contains("\"projection\":")
+        assert st.contains("\"x\":")
+        assert st.contains("\"y\":")
+        assert st.contains("\"query\":null")
+        let q: http.Response = http.call(.Get, "/api/sample?n=40&q=0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8")
+        assert q.status == 200u16
+        assert body_text(q).contains("\"query\":{\"x\":")
+        let bad: http.Response = http.call(.Get, "/api/sample?n=40&q=1,2,3")
+        assert bad.status == 200u16
+        assert body_text(bad).contains("query_error")
+        assert !body_text(bad).contains("\"query\":{\"x\":")
+    }
+}
+
+test "malformed input gets 400 and unknown ids get 404" {
+    provide { std.sys.SystemFs, App(test_index(80u64, 4u64, 2u64, 4u64), "data/test-server-err.bin") } {
+        let bad_json: http.Response = http.call(.Post, "/api/vectors", "content-type: application/json\r\n", "{broken")
+        assert bad_json.status == 400u16
+        let bad_dims: http.Response = http.call(.Post, "/api/vectors", "content-type: application/json\r\n", r#"{"vectors":[{"label":"x","group":0,"values":[1,2]}]}"#)
+        assert bad_dims.status == 400u16
+        let empty: http.Response = http.call(.Post, "/api/vectors", "content-type: application/json\r\n", r#"{"vectors":[]}"#)
+        assert empty.status == 400u16
+        let bad_search: http.Response = http.call(.Post, "/api/search", "content-type: application/json\r\n", "{nope")
+        assert bad_search.status == 400u16
+        let bad_metric: http.Response = http.call(.Post, "/api/search", "content-type: application/json\r\n", r#"{"vector":[1,2,3,4],"k":2,"metric":"hamming"}"#)
+        assert bad_metric.status == 400u16
+        let bad_k: http.Response = http.call(.Post, "/api/search", "content-type: application/json\r\n", r#"{"vector":[1,2,3,4],"k":0}"#)
+        assert bad_k.status == 400u16
+        let bad_dim_search: http.Response = http.call(.Post, "/api/search", "content-type: application/json\r\n", r#"{"vector":[1,2],"k":2}"#)
+        assert bad_dim_search.status == 400u16
+        let missing: http.Response = http.call(.Get, "/api/vectors/99999")
+        assert missing.status == 404u16
+        let missing_del: http.Response = http.call(.Delete, "/api/vectors/99999")
+        assert missing_del.status == 404u16
+        let bad_id: http.Response = http.call(.Get, "/api/vectors/abc")
+        assert bad_id.status == 400u16
+        let no_route: http.Response = http.call(.Get, "/api/nope")
+        assert no_route.status == 404u16
+    }
+}

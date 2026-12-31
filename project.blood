@@ -132,6 +132,19 @@ pub fn Projection.apply(p: Projection, s: Index, id: u32) -> (f32, f32) {
     (px, py)
 }
 
+/// Projects an arbitrary query vector (same dims as the index) onto the fitted axes.
+pub fn Projection.apply_values(p: Projection, v: Vec<f32>) -> (f32, f32) {
+    let px: f32 = 0.0
+    let py: f32 = 0.0
+    let dims: u64 = p.ax.len()
+    for j in 0..dims {
+        let d: f32 = v[j] - p.mean[j]
+        px += d * p.ax[j]
+        py += d * p.ay[j]
+    }
+    (px, py)
+}
+
 /// Samples up to `n` live ids and fits a projection over them.
 pub fn Index.projected_sample(s: Index, n: u64, seed: u64) -> (Projection, Vec<u32>) {
     let ids: Vec<u32> = s.sample_ids(n)

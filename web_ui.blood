@@ -1,0 +1,339 @@
+namespace blood_vector
+
+/// Inline web console: stats cards, search/insert forms, top-k results and a 2D PCA scatter
+/// drawn on a <canvas>. No CDN and no build step; every number comes from the HTTP API.
+pub const INDEX_HTML: str = r###"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BloodVector</title>
+<style>
+  :root { --bg:#0b0d11; --panel:#141820; --line:#252b37; --text:#e6e9ef; --muted:#8a93a6; --accent:#ff5c5c; --gold:#ffc857; --cyan:#4dd0e1; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.5 ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  header { display:flex; align-items:baseline; gap:12px; padding:20px 24px 8px; }
+  header h1 { margin:0; font-size:20px; letter-spacing:-.01em; }
+  header span { color:var(--muted); font-size:13px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(128px,1fr)); gap:10px; padding:8px 24px 4px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .card .k { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.08em; }
+  .card .v { font-size:20px; font-weight:650; font-variant-numeric:tabular-nums; margin-top:2px; }
+  main { display:grid; grid-template-columns:minmax(340px,440px) 1fr; gap:16px; padding:16px 24px 32px; align-items:start; }
+  @media (max-width:920px) { main { grid-template-columns:1fr; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  h2 { margin:0 0 10px; font-size:13px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); font-weight:600; }
+  textarea, input, select, button { font:inherit; color:inherit; background:#0b0d11; border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
+  textarea { width:100%; min-height:84px; resize:vertical; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; }
+  button { cursor:pointer; font-weight:600; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.ghost { background:#1b2029; }
+  button:disabled { opacity:.5; cursor:default; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:10px; }
+  .row label { color:var(--muted); font-size:12px; }
+  .row input[type=number] { width:76px; }
+  .grow { flex:1 1 100%; display:flex; gap:8px; }
+  .grow input { flex:1; }
+  .slider { display:flex; gap:8px; align-items:center; }
+  .slider input[type=range] { flex:1; accent-color:var(--accent); }
+  .slider b { width:28px; text-align:right; font-variant-numeric:tabular-nums; }
+  .hint { color:var(--muted); font-size:12px; margin-top:8px; }
+  .err { color:#ff8080; font-size:12px; margin-top:8px; white-space:pre-wrap; }
+  canvas { width:100%; height:420px; display:block; background:#080a0e; border:1px solid var(--line); border-radius:10px; cursor:crosshair; }
+  .legend { display:flex; gap:14px; flex-wrap:wrap; color:var(--muted); font-size:12px; margin-top:8px; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:5px; vertical-align:middle; }
+  table { width:100%; border-collapse:collapse; margin-top:12px; font-size:13px; }
+  th { text-align:left; color:var(--muted); font-weight:500; font-size:11px; text-transform:uppercase; letter-spacing:.07em; padding:6px 8px; border-bottom:1px solid var(--line); }
+  td { padding:7px 8px; border-bottom:1px solid #1b202a; font-variant-numeric:tabular-nums; }
+  tr.top1 td { color:var(--gold); }
+  td .bar { height:4px; border-radius:2px; background:var(--accent); opacity:.75; }
+  td.del button { padding:3px 8px; font-size:11px; background:#1b2029; }
+  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+</style>
+</head>
+<body>
+<header>
+  <h1>BloodVector</h1>
+  <span>HNSW vector index &middot; f32 + int8 &middot; native Blood engine, HTTP API and UI in one binary</span>
+</header>
+<div class="cards">
+  <div class="card"><div class="k">vectors</div><div class="v" id="s-vectors">&hellip;</div></div>
+  <div class="card"><div class="k">dims</div><div class="v" id="s-dims">&hellip;</div></div>
+  <div class="card"><div class="k">M / M0</div><div class="v" id="s-m">&hellip;</div></div>
+  <div class="card"><div class="k">efSearch</div><div class="v" id="s-ef">&hellip;</div></div>
+  <div class="card"><div class="k">max level</div><div class="v" id="s-level">&hellip;</div></div>
+  <div class="card"><div class="k">memory</div><div class="v" id="s-mem">&hellip;</div></div>
+</div>
+<main>
+  <div>
+    <section>
+      <h2>Search</h2>
+      <textarea id="qtext" spellcheck="false" placeholder="comma-separated vector, e.g. 0.12, -0.4, 0.8, ..."></textarea>
+      <div class="row">
+        <button class="ghost" id="pick" type="button">Pick random stored id</button>
+        <button class="ghost" id="clearq" type="button">Clear</button>
+      </div>
+      <div class="row">
+        <label for="k">k</label>
+        <div class="slider" style="flex:1"><input id="k" type="range" min="1" max="50" value="10"><b id="kval">10</b></div>
+        <label for="ef">ef</label>
+        <div class="slider" style="flex:0 1 130px"><input id="ef" type="range" min="16" max="256" step="8" value="64"><b id="efval">64</b></div>
+      </div>
+      <div class="row">
+        <label for="metric">metric</label>
+        <select id="metric"><option value="cosine">cosine</option><option value="l2">l2 (squared)</option></select>
+        <label for="group">group</label>
+        <input id="group" type="number" placeholder="any" style="width:84px">
+        <label><input id="quant" type="checkbox" style="vertical-align:middle"> int8 rerank</label>
+      </div>
+      <div class="row">
+        <button class="primary" id="run" type="button" style="flex:1">Search</button>
+      </div>
+      <div class="err" id="err"></div>
+      <div class="hint" id="status">ready</div>
+    </section>
+    <section style="margin-top:16px">
+      <h2>Insert</h2>
+      <div class="grow">
+        <input id="ilabel" placeholder="label (e.g. doc-9001)" autocomplete="off">
+        <input id="igroup" type="number" placeholder="group" value="0" style="width:84px">
+      </div>
+      <textarea id="itext" spellcheck="false" placeholder="comma-separated values (same dims as the index)" style="margin-top:10px; min-height:64px"></textarea>
+      <div class="row">
+        <button id="insert" type="button">Insert vector</button>
+      </div>
+      <div class="hint">The index is persisted to the data file on every insert and delete.</div>
+    </section>
+  </div>
+  <div>
+    <section>
+      <h2>2D projection (PCA over a sample &middot; query and top-k highlighted)</h2>
+      <canvas id="scatter"></canvas>
+      <div class="legend">
+        <span><i class="dot" style="background:#ffc857"></i>query</span>
+        <span><i class="dot" style="background:#ff5c5c"></i>top-k results</span>
+        <span><i class="dot" style="background:#4dd0e1"></i>sampled vectors (colour = group)</span>
+        <span id="projinfo"></span>
+      </div>
+    </section>
+    <section style="margin-top:16px">
+      <h2>Results</h2>
+      <table>
+        <thead><tr><th>#</th><th>label</th><th>group</th><th>distance</th><th>id</th><th></th></tr></thead>
+        <tbody id="rows"><tr><td colspan="6" style="color:var(--muted)">no search yet</td></tr></tbody>
+      </table>
+    </section>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const palette = ['#4dd0e1','#9575cd','#81c784','#ffb74d','#f06292','#7986cb','#4db6ac','#ba68c8','#aed581','#ff8a65','#64b5f6','#dce775','#e57373','#4fc3f7','#b39ddb','#ffd54f'];
+const state = { points: [], results: [], query: null, total: 0, sampleQuery: null };
+const canvas = $('scatter');
+const ctx = canvas.getContext('2d');
+
+function colorFor(g) { return palette[((g % 16) + 16) % 16]; }
+function fmtBytes(n) { if (n > 1048576) return (n / 1048576).toFixed(2) + ' MB'; if (n > 1024) return (n / 1024).toFixed(1) + ' KB'; return n + ' B'; }
+function parseVec(text) {
+  const parts = text.split(',').map(s => s.trim()).filter(s => s.length > 0);
+  const vals = parts.map(Number);
+  if (vals.some(v => !Number.isFinite(v))) throw new Error('vector contains a non-numeric value');
+  if (vals.length === 0) throw new Error('vector is empty');
+  return vals;
+}
+
+async function loadStats() {
+  const st = await (await fetch('/api/stats')).json();
+  $('s-vectors').textContent = st.live + (st.deleted ? ' (-' + st.deleted + ')' : '');
+  $('s-dims').textContent = st.dims;
+  $('s-m').textContent = st.m + ' / ' + st.m0;
+  $('s-ef').textContent = st.ef_search;
+  $('s-level').textContent = st.max_level;
+  $('s-mem').textContent = fmtBytes(st.memory_bytes);
+  return st;
+}
+
+async function loadSample(qvals) {
+  let url = '/api/sample?n=320&seed=42';
+  if (qvals) url += '&q=' + qvals.map(x => Number(x).toString()).join(',');
+  const res = await fetch(url);
+  const data = await res.json();
+  state.points = data.points || [];
+  state.query = data.query || null;
+  state.total = data.total || 0;
+  $('projinfo').textContent = state.points.length + ' of ' + data.total + ' vectors projected';
+  if (data.query_error) $('err').textContent = 'projection: ' + data.query_error;
+  draw();
+}
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  const W = Math.max(320, rect.width), H = Math.max(260, rect.height);
+  canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#080a0e'; ctx.fillRect(0, 0, W, H);
+  const pts = state.points;
+  if (!pts.length) { ctx.fillStyle = '#8a93a6'; ctx.fillText('no vectors', 16, 24); return; }
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const p of pts) { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y); }
+  if (state.query) { minX = Math.min(minX, state.query.x); maxX = Math.max(maxX, state.query.x); minY = Math.min(minY, state.query.y); maxY = Math.max(maxY, state.query.y); }
+  const pad = 22;
+  const sx = (maxX - minX) || 1, sy = (maxY - minY) || 1;
+  const px = (x) => pad + (x - minX) / sx * (W - 2 * pad);
+  const py = (y) => H - pad - (y - minY) / sy * (H - 2 * pad);
+  // subtle grid
+  ctx.strokeStyle = '#141a22'; ctx.lineWidth = 1;
+  for (let i = 1; i < 4; i++) {
+    ctx.beginPath(); ctx.moveTo(pad + i * (W - 2 * pad) / 4, pad); ctx.lineTo(pad + i * (W - 2 * pad) / 4, H - pad); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(pad, pad + i * (H - 2 * pad) / 4); ctx.lineTo(W - pad, pad + i * (H - 2 * pad) / 4); ctx.stroke();
+  }
+  const resultIdx = new Map(state.results.map((r, i) => [r.id, i]));
+  for (const p of pts) {
+    p._px = px(p.x); p._py = py(p.y);
+    if (resultIdx.has(p.id)) continue;
+    ctx.beginPath(); ctx.arc(px(p.x), py(p.y), 2.6, 0, Math.PI * 2);
+    ctx.fillStyle = colorFor(p.group); ctx.globalAlpha = 0.55; ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  const byId = new Map(pts.map(p => [p.id, p]));
+  state.results.forEach((r, i) => {
+    const p = byId.get(r.id); if (!p) return;
+    ctx.beginPath(); ctx.arc(px(p.x), py(p.y), i === 0 ? 6.5 : 5, 0, Math.PI * 2);
+    ctx.fillStyle = '#ff5c5c'; ctx.fill();
+    ctx.lineWidth = 1.5; ctx.strokeStyle = '#ffffff'; ctx.stroke();
+  });
+  if (state.query) {
+    const qx = px(state.query.x), qy = py(state.query.y);
+    ctx.strokeStyle = '#ffc857'; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.moveTo(qx - 7, qy); ctx.lineTo(qx + 7, qy); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(qx, qy - 7); ctx.lineTo(qx, qy + 7); ctx.stroke();
+    ctx.beginPath(); ctx.arc(qx, qy, 4, 0, Math.PI * 2); ctx.fillStyle = '#ffc857'; ctx.fill();
+  }
+  // legend: group colours present in the sample
+  const groups = [...new Set(pts.map(p => p.group))].slice(0, 8);
+  let lx = pad, ly = H - 8;
+  ctx.font = '11px ui-sans-serif,system-ui,sans-serif';
+  for (const g of groups) {
+    ctx.fillStyle = colorFor(g); ctx.beginPath(); ctx.arc(lx + 4, ly - 3, 3.5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#8a93a6'; ctx.fillText('g' + g, lx + 11, ly);
+    lx += 44;
+  }
+}
+
+async function runSearch() {
+  $('err').textContent = '';
+  let vec;
+  try { vec = parseVec($('qtext').value); } catch (e) { $('err').textContent = e.message; return; }
+  const live = await loadStats();
+  if (vec.length !== live.dims) { $('err').textContent = 'vector has ' + vec.length + ' values, index expects ' + live.dims; return; }
+  const body = {
+    vector: vec,
+    k: Number($('k').value),
+    ef: Number($('ef').value),
+    metric: $('metric').value,
+    group: $('group').value.trim() === '' ? null : Number($('group').value),
+    quantized: $('quant').checked
+  };
+  $('run').disabled = true; $('status').textContent = 'searching\u2026';
+  try {
+    const res = await fetch('/api/search', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await res.json();
+    if (!res.ok) { $('err').textContent = (data.error || 'error') + ': ' + (data.detail || res.statusText); $('status').textContent = 'failed'; return; }
+    state.results = data.results || [];
+    renderResults();
+    $('status').textContent = state.results.length + ' results in ' + data.ms.toFixed(2) + ' ms \u00b7 ' + data.visited + ' distance evals \u00b7 k=' + data.k + ' ef=' + data.ef + ' \u00b7 ' + data.metric + (data.quantized ? ' \u00b7 int8 rerank' : '');
+    await loadSample(vec);
+  } catch (e) {
+    $('err').textContent = String(e);
+  } finally {
+    $('run').disabled = false;
+  }
+}
+
+function renderResults() {
+  const rows = $('rows');
+  rows.innerHTML = '';
+  if (!state.results.length) { rows.innerHTML = '<tr><td colspan="6" style="color:var(--muted)">no matches</td></tr>'; return; }
+  const maxD = Math.max(...state.results.map(r => r.distance), 1e-9);
+  state.results.forEach((r, i) => {
+    const tr = document.createElement('tr');
+    if (i === 0) tr.className = 'top1';
+    const td0 = document.createElement('td'); td0.textContent = i + 1;
+    const td1 = document.createElement('td'); td1.className = 'mono'; td1.textContent = r.label;
+    const td2 = document.createElement('td');
+    const dot = document.createElement('i'); dot.className = 'dot'; dot.style.background = colorFor(r.group); td2.appendChild(dot);
+    td2.appendChild(document.createTextNode(String(r.group)));
+    const td3 = document.createElement('td');
+    td3.textContent = r.distance.toFixed(6);
+    const bar = document.createElement('div'); bar.className = 'bar'; bar.style.width = Math.max(2, 100 * r.distance / maxD) + '%'; td3.appendChild(bar);
+    const td4 = document.createElement('td'); td4.textContent = r.id;
+    const td5 = document.createElement('td'); td5.className = 'del';
+    const b = document.createElement('button'); b.textContent = 'delete'; b.type = 'button';
+    b.addEventListener('click', () => removeVector(r.id));
+    td5.appendChild(b);
+    [td0, td1, td2, td3, td4, td5].forEach(td => tr.appendChild(td));
+    rows.appendChild(tr);
+  });
+}
+
+async function removeVector(id) {
+  const res = await fetch('/api/vectors/' + id, { method: 'DELETE' });
+  if (!res.ok) { const d = await res.json().catch(() => ({})); $('err').textContent = (d.error || 'delete failed') + ': ' + (d.detail || res.status); return; }
+  $('status').textContent = 'deleted vector ' + id;
+  state.results = state.results.filter(r => r.id !== id);
+  renderResults(); await loadStats(); await loadSample(state.sampleQuery);
+}
+
+async function pickRandom() {
+  const res = await fetch('/api/sample?n=200&seed=' + Math.floor(Math.random() * 100000));
+  const data = await res.json();
+  if (!data.points || !data.points.length) { $('err').textContent = 'index is empty'; return; }
+  const p = data.points[Math.floor(Math.random() * data.points.length)];
+  const v = await (await fetch('/api/vectors/' + p.id)).json();
+  $('qtext').value = v.values.map(x => Number(x.toFixed(5))).join(', ');
+  $('igroup').value = v.group;
+  $('status').textContent = 'picked stored vector #' + v.id + ' (' + v.label + ')';
+}
+
+async function insertVector() {
+  $('err').textContent = '';
+  let vec;
+  try { vec = parseVec($('itext').value); } catch (e) { $('err').textContent = e.message; return; }
+  const item = { label: $('ilabel').value.trim(), group: Number($('igroup').value || 0), values: vec };
+  const res = await fetch('/api/vectors', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ vectors: [item] }) });
+  const data = await res.json();
+  if (!res.ok) { $('err').textContent = (data.error || 'insert failed') + ': ' + (data.detail || res.status); return; }
+  $('status').textContent = 'inserted vector ' + (data.ids || []).join(', ');
+  $('ilabel').value = ''; $('itext').value = '';
+  await loadStats(); await loadSample(state.sampleQuery);
+}
+
+let clickPoints = [];
+canvas.addEventListener('click', async (ev) => {
+  const rect = canvas.getBoundingClientRect();
+  const x = ev.clientX - rect.left, y = ev.clientY - rect.top;
+  let best = null, bestD = 144;
+  for (const p of state.points) {
+    const d = (p._px - x) * (p._px - x) + (p._py - y) * (p._py - y);
+    if (d < bestD) { bestD = d; best = p; }
+  }
+  if (!best) return;
+  const v = await (await fetch('/api/vectors/' + best.id)).json();
+  $('qtext').value = v.values.map(z => Number(z.toFixed(5))).join(', ');
+  $('status').textContent = 'picked stored vector #' + v.id + ' (' + v.label + ')';
+});
+
+$('k').addEventListener('input', () => $('kval').textContent = $('k').value);
+$('ef').addEventListener('input', () => $('efval').textContent = $('ef').value);
+$('run').addEventListener('click', runSearch);
+$('pick').addEventListener('click', pickRandom);
+$('clearq').addEventListener('click', () => { $('qtext').value = ''; state.results = []; state.query = null; renderResults(); loadSample(null); });
+$('insert').addEventListener('click', insertVector);
+window.addEventListener('resize', () => draw());
+(async () => { await loadStats(); await loadSample(null); })();
+</script>
+</body>
+</html>
+"###
