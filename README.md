@@ -344,3 +344,26 @@ Part of the [BloodWorks](https://github.com/tarunag10/BloodWorks) Blood fleet �
 
 MIT, see [LICENSE](LICENSE) (the repo had no LICENSE file in its history; one was added
 for this rebuild).
+
+
+## Landing page and Vercel deployment
+
+`site/index.html` is a self-contained static landing page for this project (inline CSS/JS, one
+`screenshot.png`, no external fonts or CDNs). `vercel.json` at the repo root points at it.
+
+**Vercel dashboard:** import this repository → Framework Preset **Other** → Root Directory `./` →
+Build Command *(leave empty)* → Output Directory `site` → Deploy. The page is served at `/`.
+
+**Vercel CLI:**
+
+```sh
+npm i -g vercel
+vercel login
+vercel --prod
+```
+
+**From CI or another agent with a token** (never commit the token):
+
+```sh
+VERCEL_TOKEN="$VERCEL_TOKEN" npx vercel --prod --yes
+```

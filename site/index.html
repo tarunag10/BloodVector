@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BloodVector — HNSW vector search written in Blood</title>
+<meta name="description" content="HNSW vector index with int8 quantisation, metadata filters, binary persistence, HTTP API and a PCA scatter console — one native Blood binary.">
+<meta name="color-scheme" content="dark">
+<meta property="og:title" content="BloodVector — HNSW vector search written in Blood">
+<meta property="og:description" content="HNSW vector index with int8 quantisation, metadata filters, binary persistence, HTTP API and a PCA scatter console — one native Blood binary.">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2307080a'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23ff4d4d'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#07080a; --bg2:#0c0e12; --card:#11141a; --card2:#161a21; --line:#1e232c; --line2:#2a303b;
+  --ink:#f2f4f7; --muted:#a6adba; --dim:#7c8595; --accent:#ff4d4d; --accent2:#ff7a59; --ok:#3ddc97;
+  --mono:ui-monospace,"JetBrains Mono","SF Mono",Menlo,Consolas,monospace;
+  --sans:"Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --r:14px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+html{scrollbar-color:#2a303b #07080a} ::-webkit-scrollbar{width:10px;height:10px} ::-webkit-scrollbar-track{background:#07080a} ::-webkit-scrollbar-thumb{background:#242a34;border-radius:6px;border:2px solid #07080a} ::-webkit-scrollbar-thumb:hover{background:#333b48}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:hidden}
+::selection{background:var(--accent);color:#fff}
+a{color:inherit;text-decoration:none}
+code,pre,.mono{font-family:var(--mono)}
+.progress{position:fixed;top:0;left:0;height:2px;width:0;background:linear-gradient(90deg,var(--accent),var(--accent2));z-index:60;transition:width .08s linear}
+.nav{position:fixed;top:0;left:0;right:0;z-index:50;display:flex;align-items:center;justify-content:space-between;gap:24px;padding:0 28px;height:62px;background:rgba(7,8,10,.78);backdrop-filter:blur(14px);border-bottom:1px solid rgba(255,255,255,.06)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:650;letter-spacing:-.01em}
+.brand .pip{width:9px;height:9px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 0 rgba(255,77,77,.6);animation:pip 2.4s infinite}
+.brand .dim{color:var(--dim);font-weight:500}
+@keyframes pip{0%{box-shadow:0 0 0 0 rgba(255,77,77,.55)}70%{box-shadow:0 0 0 9px rgba(255,77,77,0)}100%{box-shadow:0 0 0 0 rgba(255,77,77,0)}}
+.nav nav{display:flex;align-items:center;gap:26px;font-size:14px;color:#b3bac6}
+.nav nav a{position:relative;padding:4px 0;transition:color .2s}
+.nav nav a:not(.gh):after{content:"";position:absolute;left:0;right:0;bottom:-2px;height:1px;background:var(--accent);transform:scaleX(0);transform-origin:left;transition:transform .25s ease}
+.nav nav a:hover{color:var(--ink)}
+.nav nav a:hover:after{transform:scaleX(1)}
+.gh{border:1px solid var(--line2);border-radius:8px;padding:7px 12px;color:var(--ink)!important;font-weight:550;transition:border-color .2s,background .2s}
+.gh:hover{border-color:var(--accent);background:rgba(255,77,77,.08)}
+main{position:relative}
+.hero{position:relative;padding:132px 28px 84px;max-width:1240px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:48px;align-items:center;min-height:0}
+#hero-canvas{position:absolute;inset:0;width:100%;height:100%;z-index:-1;opacity:.4;mask-image:radial-gradient(ellipse 80% 70% at 60% 40%,#000 30%,transparent 75%)}
+.hero:before{content:"";position:absolute;inset:-120px -200px;background:radial-gradient(620px 420px at 78% 24%,rgba(255,77,77,.10),transparent 65%);z-index:-2;pointer-events:none}
+.eyebrow{font:12px/1 var(--mono);letter-spacing:.2em;text-transform:uppercase;color:var(--accent);display:inline-flex;align-items:center;gap:10px}
+.eyebrow:before{content:"";width:22px;height:1px;background:var(--accent);display:inline-block}
+h1{font-size:clamp(38px,4.5vw,64px);line-height:1.05;letter-spacing:-.04em;margin:20px 0 18px;font-weight:680;text-wrap:balance}
+h1 em{font-style:normal;color:var(--accent);position:relative}
+.lede{color:var(--muted);font-size:clamp(17px,1.5vw,20px);max-width:34em;margin:0 0 30px;text-wrap:pretty}
+.cta{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:38px}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:12px 18px;border-radius:10px;font-weight:600;font-size:15px;border:1px solid transparent;transition:transform .18s,background .2s,border-color .2s}
+.btn.primary{background:var(--accent);color:#fff}
+.btn.primary:hover{background:#ff6262;transform:translateY(-1px)}
+.btn.ghost{border-color:var(--line2);color:var(--ink)}
+.btn.ghost:hover{border-color:var(--accent);background:rgba(255,77,77,.06)}
+.stats{display:flex;gap:0;flex-wrap:wrap;padding-top:24px;border-top:1px solid var(--line);margin-top:2px}
+.stat{padding:0 26px;border-left:1px solid var(--line);flex:1 1 180px;min-width:150px}
+.stat:first-child{padding-left:0;border-left:0}
+.stat .n{font:600 clamp(26px,2.6vw,36px)/1 var(--mono);letter-spacing:-.02em}
+.stat .n b{color:var(--accent);font-weight:600}
+.stat .l{font-size:13px;color:var(--muted);margin-top:7px;max-width:18em;line-height:1.45}
+.shot{position:relative;margin:0;min-width:0}
+.shot .frame{border:1px solid var(--line2);border-radius:14px;background:#0b0d11;overflow:hidden;box-shadow:0 40px 90px -30px rgba(0,0,0,.85),0 0 0 1px rgba(255,255,255,.05) inset;transform:perspective(1800px) rotateY(-3deg) rotateX(1.2deg);transition:transform .6s cubic-bezier(.2,.8,.2,1)}
+.shot:hover .frame{transform:perspective(1600px) rotateY(0) rotateX(0)}
+.chrome{display:flex;align-items:center;gap:6px;padding:10px 12px;border-bottom:1px solid var(--line);background:#0e1014}
+.chrome i{width:9px;height:9px;border-radius:50%;background:#2a303b;display:block}
+.chrome i:first-child{background:#ff5f57}.chrome i:nth-child(2){background:#febc2e}.chrome i:nth-child(3){background:#28c840}
+.chrome span{margin-left:10px;font:11.5px var(--mono);color:var(--dim)}
+.shot img{display:block;width:100%;height:auto}
+.shot figcaption{font-size:13px;color:var(--muted);margin-top:12px;text-align:left}
+section.band{max-width:1240px;margin:0 auto;padding:84px 28px;border-top:1px solid var(--line)}
+.kicker{font:12px/1 var(--mono);letter-spacing:.2em;text-transform:uppercase;color:var(--dim)}
+h2{font-size:clamp(28px,3.4vw,44px);letter-spacing:-.035em;line-height:1.08;margin:14px 0 10px;font-weight:650;text-wrap:balance}
+.sub{color:var(--muted);max-width:50em;margin:0 0 40px;font-size:17px}
+.flow{display:grid;grid-template-columns:repeat(3,1fr);gap:0;position:relative;border:1px solid var(--line);border-radius:var(--r);overflow:hidden;background:var(--card)}
+.flow .step{padding:26px 24px;position:relative}
+.flow .step+.step{border-left:1px solid var(--line)}
+.flow .step .idx{font:12px var(--mono);color:var(--accent);letter-spacing:.14em}
+.flow .step h3{margin:10px 0 8px;font-size:18px;letter-spacing:-.01em;font-weight:620}
+.flow .step p{margin:0;color:var(--muted);font-size:14.5px}
+.flow .step:after{content:"";position:absolute;left:0;top:0;height:2px;width:0;background:linear-gradient(90deg,var(--accent),transparent);transition:width 1.2s ease .2s}
+.flow.in .step:after{width:100%}
+.bench{display:grid;grid-template-columns:.85fr 1.15fr;gap:44px;align-items:start}
+.bench-note{color:var(--muted);font-size:15px;border-left:2px solid var(--accent);padding-left:16px;margin-top:26px}
+.bench-note strong{color:var(--ink);font-weight:600}
+.bars{display:flex;flex-direction:column;gap:18px}
+.bar-row .top{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:7px}
+.bar-row .name{font-size:14.5px;color:var(--ink)}
+.bar-row .val{font:13px var(--mono);color:var(--accent)}
+.bar-row .val small{color:var(--dim)}
+.bar-row{gap:0}
+.track{position:relative;height:30px;background:var(--card);border:1px solid var(--line);border-radius:7px;overflow:hidden;margin-top:6px}
+.track.thin{height:9px;margin-top:3px;border-radius:5px}
+.track .blood{position:absolute;left:0;top:0;bottom:0;background:linear-gradient(90deg,rgba(255,77,77,.92),rgba(255,122,89,.78));width:0%;transition:width 1.1s cubic-bezier(.2,.8,.2,1) .25s;z-index:2}
+.track .base{position:absolute;left:0;top:0;bottom:0;background:linear-gradient(90deg,#3c6a91,#2a4863);width:0%;transition:width 1.1s cubic-bezier(.2,.8,.2,1) .4s}
+.track .lbl{position:absolute;left:12px;top:50%;transform:translateY(-50%);font:11px var(--mono);color:#fff;z-index:3;text-shadow:0 1px 2px rgba(0,0,0,.65);white-space:nowrap}
+.bars{gap:22px}
+.legend{display:flex;gap:20px;font-size:12.5px;color:var(--dim);margin-top:6px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.api-grid{display:grid;grid-template-columns:1fr 1fr;gap:36px;align-items:start}
+.ep{display:flex;gap:12px;align-items:baseline;padding:11px 2px;border-bottom:1px solid var(--line);font-size:14.5px}
+.ep .m{font:11px/1 var(--mono);padding:5px 7px;border-radius:5px;letter-spacing:.06em;min-width:52px;text-align:center}
+.m.GET{background:rgba(61,220,151,.12);color:var(--ok)}
+.m.POST{background:rgba(255,77,77,.14);color:#ff8080}
+.m.DELETE{background:rgba(255,170,60,.14);color:#ffb454}
+.m.PUT,.m.PATCH{background:rgba(120,160,255,.14);color:#9ab4ff}
+.ep .p{font-family:var(--mono);font-size:13.5px;color:var(--ink);white-space:nowrap}
+.ep .d{color:var(--dim);font-size:13px;margin-left:auto;text-align:right}
+.term{background:#08090c;border:1px solid var(--line2);border-radius:var(--r);overflow:hidden}
+.term .bar{display:flex;align-items:center;justify-content:space-between;padding:9px 12px;border-bottom:1px solid var(--line);font:11.5px var(--mono);color:var(--dim)}
+.term pre{margin:0;padding:18px;font-size:13px;line-height:1.65;color:#d7dce4;overflow-x:auto;white-space:pre}
+.term pre .c{color:#5d6675}
+.term pre .k{color:#ff8080}
+.term pre .s{color:#8ee6b4}
+.copy{background:transparent;border:1px solid var(--line2);color:var(--muted);border-radius:6px;font:11px var(--mono);padding:4px 8px;cursor:pointer;transition:all .2s}
+.copy:hover{border-color:var(--accent);color:var(--ink)}
+.steps{display:grid;gap:16px}
+.stepc{display:grid;grid-template-columns:44px 1fr;gap:16px;align-items:start}
+.stepc .num{width:34px;height:34px;border-radius:9px;border:1px solid var(--line2);display:grid;place-items:center;font:13px var(--mono);color:var(--accent);background:var(--card)}
+.stepc h4{margin:4px 0 8px;font-size:15.5px;font-weight:600}
+.limits{display:grid;grid-template-columns:1fr 1fr;gap:14px 40px;margin:0;padding:0;list-style:none}
+.limits li{color:var(--muted);font-size:14.5px;padding-left:20px;position:relative}
+.limits li:before{content:"";position:absolute;left:0;top:9px;width:8px;height:1px;background:var(--accent)}
+.honest{border:1px solid rgba(255,77,77,.25);background:linear-gradient(180deg,rgba(255,77,77,.06),transparent);border-radius:var(--r);padding:20px 22px;display:flex;gap:16px;align-items:flex-start;margin-top:34px}
+.honest .tag{font:11px var(--mono);letter-spacing:.16em;color:var(--accent);padding-top:3px;white-space:nowrap}
+.honest p{margin:0;color:var(--muted);font-size:14.5px}
+footer{border-top:1px solid var(--line);padding:34px 28px 48px;max-width:1240px;margin:0 auto;display:flex;justify-content:space-between;gap:24px;flex-wrap:wrap;color:var(--dim);font-size:13.5px}
+footer a:hover{color:var(--ink)}
+.js [data-reveal]{opacity:0;transform:translateY(18px);transition:opacity .7s cubic-bezier(.2,.8,.2,1),transform .7s cubic-bezier(.2,.8,.2,1);transition-delay:var(--d,0s)}
+.js [data-reveal].in{opacity:1;transform:none}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.js [data-reveal]{opacity:1;transform:none}#hero-canvas{display:none}}
+@media (max-width:980px){.hero{grid-template-columns:1fr;padding-top:112px;gap:40px;min-height:0}.stat{padding:0 18px}.bench,.api-grid{grid-template-columns:1fr}.flow{grid-template-columns:1fr}.flow .step+.step{border-left:0;border-top:1px solid var(--line)}.limits{grid-template-columns:1fr}.shot .frame{transform:none}.nav nav a:not(.gh){display:none}}
+@media (max-width:560px){.nav{padding:0 16px}.hero,section.band,footer{padding-left:16px;padding-right:16px}.stats{gap:22px}}
+</style>
+</head>
+<body>
+<div class="progress" id="progress"></div>
+<header class="nav">
+  <a class="brand" href="#top"><span class="pip"></span>Blood<span class="dim">Vector</span></a>
+  <nav>
+    <a href="#how">How it works</a>
+    <a href="#bench">Benchmarks</a>
+    <a href="#api">API</a>
+    <a href="#start">Quickstart</a>
+    <a class="gh" href="https://github.com/tarunag10/BloodVector">Source ↗</a>
+  </nav>
+</header>
+<main id="top">
+<section class="hero">
+  <canvas id="hero-canvas" data-variant="graph"></canvas>
+  <div class="hero-copy">
+    <span class="eyebrow" data-reveal>Native Blood 0.0.28 · vector index</span>
+    <h1 data-reveal style="--d:.05s">Semantic search at <em>3,791&nbsp;queries a second</em> — no service, no GPU.</h1>
+    <p class="lede" data-reveal style="--d:.1s">An HNSW graph over f32 vectors with the diversity heuristic, int8 scalar quantisation with exact rerank, group filters and a 2D PCA view. One native binary; the index is persisted on every insert.</p>
+    <div class="cta" data-reveal style="--d:.15s">
+      <a class="btn primary" href="#start">Run it on your machine</a>
+      <a class="btn ghost" href="https://github.com/tarunag10/BloodVector">Read the source ↗</a>
+    </div>
+    <div class="stats" data-reveal style="--d:.2s"><div class="stat" data-reveal style="--d:.0s"><div class="n">1.000</div><div class="l">recall@10 on 20,000 × 64-dim clustered vectors — f32 and int8</div></div><div class="stat" data-reveal style="--d:.8s"><div class="n">42×</div><div class="l">higher query throughput than the pure-Python HNSW baseline (3,791 vs 90 QPS)</div></div><div class="stat" data-reveal style="--d:.16s"><div class="n">21/21</div><div class="l">tests green · 2,768 lines of Blood</div></div></div>
+  </div>
+  <figure class="shot" data-reveal style="--d:.12s">
+    <div class="frame">
+      <div class="chrome"><i></i><i></i><i></i><span>127.0.0.1:8112 — BloodVector</span></div>
+      <img src="screenshot.png" width="1440" height="900" alt="BloodVector console showing a PCA scatter plot and ranked results" loading="eager">
+    </div>
+    <figcaption>BloodVector: search panel, PCA cluster view and ranked hits — 0.45 ms for 10 results</figcaption>
+  </figure>
+</section>
+
+<section class="band" id="how" data-reveal>
+  <div class="kicker">The engine</div>
+  <h2>A navigable graph, built one vector at a time.</h2>
+  <p class="sub">HNSW keeps a multi-layer proximity graph: search walks greedily down from the top layer, then explores ef candidates at layer zero.</p>
+  <div class="flow" data-reveal><div class="step"><div class="idx">01</div><h3>Insert</h3><p>Each vector gets a level from a seeded xorshift RNG. Neighbours are chosen with the diversity heuristic, then the graph is BFS-connected from the entry point (asserted in tests).</p></div><div class="step"><div class="idx">02</div><h3>Quantise</h3><p>Optional int8 scalar quantisation stores one byte per dimension with a per-vector scale; search runs on int8 and reranks the top-k with exact f32 distances.</p></div><div class="step"><div class="idx">03</div><h3>Search &amp;amp; view</h3><p>Greedy descent plus an ef-bounded binary heap. The UI projects a sample of the graph with a 2-iteration PCA and highlights the query and its top-k.</p></div></div>
+</section>
+
+<section class="band" id="bench" data-reveal>
+  <div class="kicker">Measured, not promised</div>
+  <h2>Benchmarks on one machine. Baseline included.</h2>
+  <p class="sub">20,000 vectors × 64 dims, 64 clusters, fixed seed. Median of 3 runs; recall@10 measured against exact brute force.</p>
+  <div class="bench">
+    <div>
+      <p style="color:var(--muted);font-size:15px;margin-top:0">Two baselines: a pure-Python HNSW implementing the same algorithm, and numpy brute force as the fast vectorised ceiling.</p>
+      <div class="legend"><span><i style="background:linear-gradient(90deg,#ff4d4d,#ff7a59)"></i>Blood — upper bar</span><span><i style="background:#3c6a91"></i>baseline — lower bar</span><span>longer bar = better</span></div>
+      <div class="bench-note"><strong>Where it loses:</strong> numpy brute force still wins below ~2,000 vectors (24,648 vs 20,017 QPS at n=500) because tiny vectorised loops are hard to beat. hnswlib cannot build on this host, so there is no C++ reference; deletes are tombstones only.</div>
+      <p style="margin-top:22px"><a class="gh" href="https://github.com/tarunag10/BloodVector/blob/main/bench/results.json">bench/results.json ↗</a></p>
+    </div>
+    <div class="bars"><div class="bar-row" data-w="3.8" data-bw="1.3"><div class="top"><span class="name">Query throughput at 20k × 64 (QPS)</span><span class="val">3,791 <small>vs 90 Python HNSW · 1,323 numpy</small></span></div><div class="track"><div class="blood"></div><span class="lbl">≈42× Python HNSW</span></div><div class="track thin"><div class="base"></div></div></div><div class="bar-row" data-w="51.7" data-bw="1.0"><div class="top"><span class="name">Build time (20k vectors, lower is better)</span><span class="val">21 s <small>vs 1,085 s</small></span></div><div class="track"><div class="blood"></div><span class="lbl">51× faster build</span></div><div class="track thin"><div class="base"></div></div></div><div class="bar-row" data-w="1.0" data-bw="1.0"><div class="top"><span class="name">Recall@10</span><span class="val">1.000 <small>vs 1.000</small></span></div><div class="track"><div class="blood"></div><span class="lbl">equal — exact on this corpus</span></div><div class="track thin"><div class="base"></div></div></div></div>
+  </div>
+</section>
+
+<section class="band" id="api" data-reveal>
+  <div class="kicker">HTTP API + built-in UI</div>
+  <h2>One binary. Server, API, and console.</h2>
+  <p class="sub">Upsert, delete and search are plain JSON; `/api/sample` returns the 2D projection that feeds the scatter canvas.</p>
+  <div class="api-grid">
+    <div><div class="ep"><span class="m POST">POST</span><span class="p">/api/vectors</span><span class="d">batch upsert {label,group,values}</span></div><div class="ep"><span class="m POST">POST</span><span class="p">/api/search</span><span class="d">k-NN with metric, ef, group filter, int8 rerank</span></div><div class="ep"><span class="m GET">GET</span><span class="p">/api/vectors/{id}</span><span class="d">stored vector + metadata</span></div><div class="ep"><span class="m DELETE">DELETE</span><span class="p">/api/vectors/{id}</span><span class="d">tombstone a vector</span></div><div class="ep"><span class="m GET">GET</span><span class="p">/api/sample</span><span class="d">PCA scatter points (+ query)</span></div><div class="ep"><span class="m GET">GET</span><span class="p">/api/stats</span><span class="d">counts, memory, M/ef</span></div></div>
+    <div class="term"><div class="bar"><span>curl</span><button class="copy" data-for="curl0">copy</button></div><pre id="curl0">curl -s http://127.0.0.1:8112/api/search \
+  -H 'content-type: application/json' \
+  -d '{"vector":[0.1,0.2, ... 32 values ...],"k":5,"metric":"cosine"}'
+# {"results":[{"id":1544,"label":"doc-1544","group":4,"distance":0.71}],"visited":256,"ms":0.19}</pre></div>
+  </div>
+</section>
+
+<section class="band" id="start" data-reveal>
+  <div class="kicker">Quickstart</div>
+  <h2>Run the index and open the scatter console.</h2>
+  <p class="sub">A missing data file is seeded with 2,000 clustered vectors, so the UI is useful on first start.</p>
+  <div class="steps"><div class="stepc" data-reveal style="--d:.0s"><div class="num">1</div><div><h4>Clone and lock</h4><div class="term"><div class="bar"><span>bash</span><button class="copy" data-for="cmd0">copy</button></div><pre id="cmd0">git clone https://github.com/tarunag10/BloodVector &amp;&amp; cd BloodVector
+blood pkg lock</pre></div></div></div><div class="stepc" data-reveal style="--d:.7s"><div class="num">2</div><div><h4>Test and build</h4><div class="term"><div class="bar"><span>bash</span><button class="copy" data-for="cmd1">copy</button></div><pre id="cmd1">blood check &amp;&amp; blood test
+blood build blood_vector.main -o bloodvector</pre></div></div></div><div class="stepc" data-reveal style="--d:.14s"><div class="num">3</div><div><h4>Serve with seeded data</h4><div class="term"><div class="bar"><span>bash</span><button class="copy" data-for="cmd2">copy</button></div><pre id="cmd2">mkdir -p data
+./bloodvector serve --port 8112 --data data/vectors.bvec
+# 2,000 demo vectors are seeded if the file is missing</pre></div></div></div></div>
+  <div class="honest"><span class="tag">HONEST SCOPE</span><p>Deletes are tombstones (no compaction; snapshot rewritten per mutation), filtered search can visit the whole graph for rare groups, and the 2D view is an approximate power-iteration PCA refit on every /api/sample call. Single global mutex serialises requests.</p></div>
+</section>
+
+<section class="band" id="limits" data-reveal>
+  <div class="kicker">Known limits</div>
+  <h2>What it does not do yet</h2>
+  <p class="sub">What the README already says; nothing here is hidden in a footnote.</p>
+  <ul class="limits"><li>ef construction 200 is fixed at build time — no runtime M/efConstruction tuning</li><li>Single-threaded insert and build; no SIMD, no product quantisation, no per-group indexes</li><li>Tombstoned vectors keep their ids; snapshot size grows until you rebuild</li><li>PCA projection is approximate and refit per request</li><li>No auth or TLS on the HTTP API</li></ul>
+</section>
+
+<footer>
+  <div>MIT licensed · <a href="https://github.com/tarunag10/BloodVector">tarunag10/BloodVector</a> · built with Blood 0.0.28</div>
+  <div style="display:flex;gap:16px;flex-wrap:wrap"><a href="https://github.com/tarunag10/BloodDB">DB</a><a href="https://github.com/tarunag10/BloodDocument">Document</a><a href="https://github.com/tarunag10/BloodCode">Code</a><a href="https://github.com/tarunag10/BloodObserve">Observe</a><a href="https://github.com/tarunag10/BloodCache">Cache</a><a href="https://github.com/tarunag10/BloodQueue">Queue</a><a href="https://github.com/tarunag10/BloodAPI">API</a><a href="https://github.com/tarunag10/BloodInference">Inference</a><a href="https://github.com/tarunag10/BloodWorks">Works</a></div>
+</footer>
+</main>
+<script>
+(() => {
+  document.documentElement.classList.add('js');
+  const pr = document.getElementById('progress');
+  const onScroll = () => { const h = document.documentElement; const p = h.scrollTop / Math.max(1, h.scrollHeight - h.clientHeight); pr.style.width = (p * 100) + '%'; };
+  addEventListener('scroll', onScroll, {passive:true}); onScroll();
+
+  const reveal = (el) => el.classList.add('in');
+  const io = new IntersectionObserver((es) => es.forEach(e => { if (e.isIntersecting) { reveal(e.target); io.unobserve(e.target); } }), {threshold:.15});
+  document.querySelectorAll('[data-reveal]').forEach(el => io.observe(el));
+
+  // counters
+  const fmt = (n) => { if (n >= 1000000) return (n/1000000).toFixed(2).replace(/\.?0+$/,'') + 'M'; if (n >= 10000) return Math.round(n).toLocaleString('en-US'); if (n >= 1000) return (n/1000).toFixed(1).replace(/\.0$/,'') + 'k'; return (Math.round(n*10)/10).toString(); };
+  const counted = new WeakSet();
+  const runCount = (el) => {
+    if (counted.has(el)) return; counted.add(el);
+    const to = parseFloat(el.dataset.countTo), pre = el.dataset.pre || '', suf = el.dataset.suf || '';
+    const t0 = performance.now(), dur = 900;
+    const tick = (t) => { const k = Math.min(1, (t - t0) / dur), v = to * (1 - Math.pow(1 - k, 3)); el.textContent = pre + fmt(v) + suf; if (k < 1) requestAnimationFrame(tick); else el.textContent = pre + (el.dataset.final || fmt(to)) + suf; };
+    requestAnimationFrame(tick);
+  };
+  const cio = new IntersectionObserver((es) => es.forEach(e => { if (e.isIntersecting) { runCount(e.target); cio.unobserve(e.target); } }), {threshold:.4});
+  document.querySelectorAll('[data-count-to]').forEach(el => { el.dataset.final = el.textContent; cio.observe(el); });
+
+  // animated bars
+  const ranBars = new WeakSet();
+  const runBars = (wrap) => {
+    if (ranBars.has(wrap)) return; ranBars.add(wrap);
+    wrap.querySelectorAll('.bar-row').forEach(r => {
+      const w = parseFloat(r.dataset.w), bw = parseFloat(r.dataset.bw), mx = Math.max(w, bw, 0.0001);
+      const b = r.querySelector('.blood'), c = r.querySelector('.base');
+      if (b) b.style.width = Math.max(1.5, w / mx * 100) + '%';
+      if (c) c.style.width = Math.max(1.5, bw / mx * 100) + '%';
+    });
+  };
+  const bio = new IntersectionObserver((es) => es.forEach(e => { if (e.isIntersecting) { runBars(e.target); bio.unobserve(e.target); } }), {threshold:.2});
+  document.querySelectorAll('.bars').forEach(el => bio.observe(el));
+
+  // fallback: if the tab is hidden (no IO callbacks) or IO is missing, do what is in view after a beat
+  const inView = () => {
+    document.querySelectorAll('[data-reveal]:not(.in)').forEach(el => { const r = el.getBoundingClientRect(); if (r.top < innerHeight * 0.95 && r.bottom > 0) reveal(el); });
+    document.querySelectorAll('[data-count-to]').forEach(el => { const r = el.getBoundingClientRect(); if (r.top < innerHeight * 0.95) runCount(el); });
+    document.querySelectorAll('.bars').forEach(el => { const r = el.getBoundingClientRect(); if (r.top < innerHeight * 1.2 && r.bottom > 0) runBars(el); });
+  };
+  setTimeout(inView, 350);
+  addEventListener('load', () => setTimeout(inView, 200));
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') inView(); });
+  // scroll fallback
+  let st; addEventListener('scroll', () => { clearTimeout(st); st = setTimeout(inView, 80); }, {passive:true});
+
+  // copy buttons
+  document.querySelectorAll('.copy').forEach(btn => btn.addEventListener('click', async () => {
+    const src = document.getElementById(btn.dataset.for); if (!src) return;
+    try { await navigator.clipboard.writeText(src.innerText); btn.textContent = 'copied'; setTimeout(() => btn.textContent = 'copy', 1200); } catch (e) { btn.textContent = 'select'; }
+  }));
+
+  // hero canvas motion: graph | bars | stream
+  const c = document.getElementById('hero-canvas');
+  if (!c || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const ctx = c.getContext('2d'); let W, H, DPR = Math.min(2, devicePixelRatio || 1);
+  const variant = c.dataset.variant || 'graph';
+  const accent = [255, 77, 77];
+  let nodes = [];
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const init = () => {
+    nodes = [];
+    if (variant === 'graph') { const n = Math.round(Math.min(64, W * H / 17000)); for (let i = 0; i < n; i++) nodes.push({x:rnd(0,W), y:rnd(0,H), vx:rnd(-.16,.16), vy:rnd(-.16,.16), r:rnd(1,2)}); }
+    if (variant === 'bars') { const n = Math.round(Math.min(52, W / 22)); for (let i = 0; i < n; i++) nodes.push({x:i*(W/n)+rnd(0,4), ph:rnd(0,6.28), sp:rnd(.004,.011), h:rnd(.1,.5)}); }
+    if (variant === 'stream') { for (let i = 0; i < 84; i++) nodes.push({x:rnd(0,W), y:rnd(0,H), vx:rnd(.25,1.05), len:rnd(6,24), a:rnd(.1,.55)}); }
+  };
+  const resize = () => { W = c.clientWidth; H = c.clientHeight; c.width = W * DPR; c.height = H * DPR; ctx.setTransform(DPR, 0, 0, DPR, 0, 0); init(); };
+  let vis = true; try { new IntersectionObserver(es => es.forEach(e => vis = e.isIntersecting), {threshold:0}).observe(c); } catch (e) {}
+  const draw = (t) => {
+    requestAnimationFrame(draw); if (!vis) return;
+    ctx.clearRect(0, 0, W, H);
+    if (variant === 'graph') {
+      for (const p of nodes) { p.x += p.vx; p.y += p.vy; if (p.x < 0 || p.x > W) p.vx *= -1; if (p.y < 0 || p.y > H) p.vy *= -1; }
+      for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+        const a = nodes[i], b = nodes[j], d = Math.hypot(a.x - b.x, a.y - b.y);
+        if (d < 125) { ctx.strokeStyle = `rgba(${accent},${0.15 * (1 - d / 125)})`; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+      }
+      for (const p of nodes) { ctx.fillStyle = `rgba(${accent},.5)`; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.283); ctx.fill(); }
+    } else if (variant === 'bars') {
+      const bw = W / nodes.length;
+      for (const p of nodes) { const h = (p.h + 0.26 * Math.sin(t * p.sp + p.ph)) * H; ctx.fillStyle = `rgba(${accent},.2)`; ctx.fillRect(p.x, H - h, Math.max(2, bw * .55), h); }
+    } else {
+      for (const p of nodes) { p.x += p.vx; if (p.x - p.len > W) { p.x = -p.len; p.y = rnd(0, H); } ctx.fillStyle = `rgba(${accent},${p.a * .32})`; ctx.fillRect(p.x, p.y, p.len, 1); }
+      for (let k = 0; k < 3; k++) { const y = H * (0.25 + k * 0.22); ctx.strokeStyle = `rgba(${accent},.05)`; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+    }
+  };
+  addEventListener('resize', resize); resize(); requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>
