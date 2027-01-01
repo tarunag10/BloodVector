@@ -12,7 +12,7 @@ clusters, seed 7777) and prints a markdown table + writes bench/results.json.
                  matrix (the "fast exact ceiling"); 3 sequential runs, median.
 
 Run with the benchmark venv:
-    ~/.hermes/cache/scratch/bench-venv/bin/python bench/bench.py
+    python3 bench/bench.py
 """
 import argparse
 import concurrent.futures

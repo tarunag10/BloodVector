@@ -91,9 +91,9 @@ Open <http://127.0.0.1:8112/> for the console.
 Benchmarks (venv has numpy 2.6.0):
 
 ```sh
-~/.hermes/cache/scratch/bench-venv/bin/python bench/bench.py        # -> bench/results.json, markdown table
-~/.hermes/cache/scratch/bench-venv/bin/python bench/baseline.py hnsw 2000 64
-~/.hermes/cache/scratch/bench-venv/bin/python bench/baseline.py brute 2000 64
+python3 bench/bench.py        # -> bench/results.json, markdown table
+python3 bench/baseline.py hnsw 2000 64
+python3 bench/baseline.py brute 2000 64
 ```
 
 ## HTTP API
