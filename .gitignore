@@ -5,3 +5,4 @@ data
 .blood/
 __pycache__/
 *.pyc
+.vercel/
